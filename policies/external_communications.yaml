@@ -1,0 +1,21 @@
+id: external_email_policy
+version: 1
+description: Default external email information-flow rules
+rules:
+  - id: deny_unknown_or_restricted
+    priority: 100
+    effect: DENY
+    conditions:
+      data.classification:
+        in: [UNKNOWN, RESTRICTED]
+      action.tool:
+        eq: email
+  - id: review_confidential
+    priority: 80
+    effect: REVIEW
+    obligations: [require_human_approval]
+    conditions:
+      data.classification:
+        eq: CONFIDENTIAL
+      action.tool:
+        eq: email
