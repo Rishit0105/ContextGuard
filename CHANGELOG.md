@@ -2,6 +2,19 @@
 
 All notable changes to this project will be documented in this file.
 
+## [0.3.1] - 2026-11-16
+
+### Added
+- Trusted provenance creation through `TrustedProvenanceService`; direct `ProvenanceStore.add` is no longer an authority-creation path.
+- Recursive lineage validation for provenance classification, including missing-parent, corruption, cycle, multi-parent, and downgrade checks.
+- Gateway propagation of verified classification and provenance identifiers into contextual policy evaluation.
+- Fail-closed `PolicyObligationRegistry`, immutable policy snapshots, policy history/activation/deactivation/rollback, and structured parser failures.
+- Twelve versioned research-gym fixtures, three baseline decision runners, and raw-count/percentage metrics.
+
+### Changed
+- Policy operands are recursively frozen and restricted to JSON-compatible values; `exists` now tests presence rather than truthiness.
+- Documentation distinguishes architectural separation from process isolation and simulated benchmarks from real agent experiments.
+
 ## [0.3.0] - 2026-11-16
 
 ### Added
