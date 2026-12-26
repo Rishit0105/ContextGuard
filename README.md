@@ -1,97 +1,152 @@
 # ContextGuard
 
-**Context-aware runtime authorization for autonomous AI agents.**
+**Context-aware authorization and execution enforcement for autonomous AI agents.**
 
-ContextGuard is an independent open-source research and engineering project exploring how an agent's proposed tool actions can be checked against the user's original task, resource scope, data-sharing constraints, and contextual rules *before* execution.
+ContextGuard is a Python security framework that evaluates whether an agent action is permitted before the action reaches its executor. It provides a central authorization pipeline, cryptographically verifiable agent identity, explicit delegation, provenance-aware information-flow checks, policy evaluation, signed approvals, and an enforcement gateway.
 
-> Status: early research prototype (v0.3.0). Not production security software.
+> **Release:** v0.5.0 — release candidate. The v0.5.0 feature set is frozen. See [SECURITY-FINDINGS.md](SECURITY-FINDINGS.md) and [docs/limitations.md](docs/limitations.md) for security boundaries and known limitations.
 
-## Why it exists
+## Why ContextGuard?
 
-Tool permissions answer whether an agent can call a tool. ContextGuard explores whether a particular action is appropriate for the current task and context. It is motivated by research on contextual integrity and contextual agent security, including:
+Autonomous agents can call tools, access resources, and delegate work. A tool runtime alone does not establish whether a particular action is authorized in its current identity, task, provenance, and destination context.
 
-- [Google Research: Open and Emergent Problems in Agentic Privacy and Security: A Contextual Angle](https://research.google/blog/open-and-emergent-problems-in-agentic-privacy-and-security-a-contextual-angle/)
-- [Contextual Agent Security: A Policy for Every Purpose (HOTOS 2025)](https://research.google/pubs/context-is-key-for-agent-security/)
+ContextGuard separates authorization from agent planning and places a policy-enforced execution boundary in front of protected actions.
 
-This project is an independent implementation inspired by public research. It is not affiliated with or endorsed by Google, and it does not reproduce Google's internal systems.
+## Core capabilities
 
-## Current prototype (v0.3.0)
+- **Central authorization pipeline** — evaluates request integrity, principal authentication, agent identity, delegation, task scope, provenance, information flow, policy, approvals, and obligations.
+- **Signed agent credentials** — Ed25519-backed credentials verified against configured trusted issuers, with expiry and revocation checks.
+- **Explicit delegation** — scoped, signed delegation with bounded capabilities and verifiable chains.
+- **Policy engine** — YAML-defined rules with deny-overrides semantics and fail-closed handling.
+- **Provenance and information flow** — tracks lineage and classification to prevent untrusted data from silently gaining trust or being sent to protected destinations.
+- **Signed approvals** — approvals are bound to the requested action and context, with persistent consume-once replay protection.
+- **Execution gateway** — protected executors run only after an ALLOW decision and enforcement revalidation.
+- **SQLite storage** — repository-backed identity, policy, provenance, approval, task-context, and audit state.
+- **MCP integration** — guarded client tool calls and supported resource reads, plus protected server-side tool execution paths.
+- **Audit and benchmark tooling** — structured audit evidence and a reproducible scenario benchmark CLI.
 
-- Typed task and action models with deep immutability (`FrozenDict`).
-- Deterministic, fail-closed policy evaluation using tool semantic schemas.
-- **Trusted local approval flow**: `HumanAuthenticator`, `ApprovalInterface`, `ApprovalService`, and `ApprovalAuthority` have distinct roles. A bare identity string or a boolean cannot issue approval.
-- **Cryptographic approval tokens (HMAC-SHA256)** bound to exact action snapshots and task context fingerprints.
-- **Inspect vs Consume separation**: token verification does not burn valid approvals on mismatched action attempts.
-- **Atomic single-use token redemption** via SQLite store.
-- Operation-aware execution adapters receive the exact validated operation and immutable arguments.
-- Email recipients are derived from normalized `to`/`cc`/`bcc` arguments; every actual recipient must be approved.
-- Filesystem paths are canonicalized, checked against approved directory boundaries, and passed to adapters only after validation.
-- Trusted SQLite provenance tracks source, transformations, parent lineage, restrictive classification aggregation, and integrity fingerprints.
-- Optional YAML contextual policies use a deterministic, default-deny, deny-overrides condition language and can impose gateway review obligations.
-- Append-only JSONL audit events (not tamper-evident logging).
-- Full adversarial test suite covering token tampering, replays, misclassification, and concurrency.
+## Installation
+
+Python 3.13 or newer is required.
+
+```bash
+python -m pip install contextguard
+```
+
+For development from a clone:
+
+```bash
+git clone https://github.com/Rishit0105/ContextGuard.git
+cd ContextGuard
+python -m venv .venv
+# Activate the virtual environment, then:
+python -m pip install -e ".[dev]"
+```
 
 ## Quick start
 
-Requires Python 3.13+.
+The example below illustrates the enforcement boundary. A real deployment must configure a trusted principal authenticator, trusted issuer records, agent credentials, task context, provenance, and applicable policies. ContextGuard's default SDK composition rejects unauthenticated principals; it does not silently trust an agent.
 
-```bash
-python -m venv .venv
-# Windows PowerShell: .venv\Scripts\Activate.ps1
-# macOS/Linux: source .venv/bin/activate
-pip install -e ".[dev]"
-pytest -q
-python examples/basic_usage.py
+```python
+result = await guard.execute(
+    request=authorization_request,
+    executor=protected_executor,
+)
+
+if result.decision.status.value == "ALLOW":
+    print("Action executed:", result.value)
+else:
+    print("Action was not executed:", result.decision.status.value)
 ```
 
-## Security design principles
+See the runnable [examples](examples/) for complete setup flows, including [basic agent protection](examples/basic_agent.py), [signed identity](examples/signed_agent_identity.py), [delegation](examples/delegation.py), [approval workflows](examples/approval_workflow.py), and [guarded MCP integrations](examples/).
 
-1. **Fail closed:** missing or mismatched task context or unclassifiable tool schemas must not authorize an action.
-2. **Independent enforcement:** the agent's explanation and self-proclaimed risk classifications are not authorization evidence.
-3. **Least agency:** task-specific tool and resource scopes are explicit.
-4. **Approval is narrow & trusted:** human approval applies to one exact proposed action and must be issued by a trusted authority.
-5. **Auditability:** policy decisions and execution outcomes are recorded.
-6. **No false security claims:** this prototype does not provide OS-level sandboxing, race-free filesystem isolation, or production-grade external identity authentication.
+## Authorization model
 
-## Security assumptions and limitations
+Authorization decisions use four statuses:
 
-The local authenticator and console approval adapter trust the interactive local OS session. They are suitable only for a single-operator research prototype. They do not provide MFA, SSO, out-of-band confirmation, or a security boundary against arbitrary code in the same Python process. In particular, Python object separation does not prevent in-process code from bypassing the gateway or inspecting private state.
+| Status | Meaning | Executes protected action? |
+|---|---|---:|
+| `ALLOW` | All mandatory checks passed | Yes, subject to enforcement revalidation |
+| `DENY` | A mandatory security or policy rule rejected the request | No |
+| `REVIEW` | Additional approval or human review is required | No |
+| `ERROR` | A mandatory check or infrastructure operation failed | No |
 
-Audit records are appended to a JSONL file. “Append-only” describes the writer's normal behavior only: a user or compromised process can alter, truncate, or replace the file. ContextGuard does not currently implement or claim cryptographic audit integrity. See [trust assumptions](docs/TRUST_ASSUMPTIONS.md) and the [threat model](docs/THREAT_MODEL.md).
+A policy-level ALLOW cannot override failed identity, integrity, delegation, provenance, or other mandatory checks. Approval cannot override a mandatory DENY. Errors and review outcomes fail closed.
 
-## Migration notes for v0.2.5 and v0.3.0
+## Architecture
 
-- Replace `issue_approval(..., approver_id=..., explicit_user_consent=True)` with an `ApprovalAuthority` configured with an `ApprovalInterface`, then call `issue_approval(action, context)`.
-- Custom approval UIs must return an `ApprovalRecord.approved(action, context, authenticated_human)` only after showing that exact action and context to the authenticated operator.
-- `ActionRequest.external` and `.destructive` are no longer trusted classifications; registered operation schemas determine those facts.
-- Register adapters as `gateway.register_tool(tool, operation, executor)`. The executor receives `(operation, immutable_arguments)`, not caller-controlled keyword arguments.
-- File operations require both `ActionRequest.resource` and `arguments["path"]` to identify the same canonical path. Empty `allowed_resources` denies filesystem access; use `allow_unrestricted_resources=True` only for an explicit migration exception.
-- Email actions must put all destinations in `to`, `cc`, and `bcc`; `ActionRequest.recipient` must name one of them. All are normalized and checked against `approved_recipients`.
-- Use `ActionRequest.provenance_ids` only with records created by `ProvenanceStore`. When a provenance store is configured, outbound actions without valid provenance fail closed.
-- Parse YAML with `contextguard.policies.parse_policy_set` and supply `ContextualPolicyEngine` to `ExecutionGateway(contextual_policy=...)` to enforce its deny/review effects.
+```text
+Autonomous agent
+      |
+      v
+Canonical AuthorizationRequest
+      |
+      v
+ContextGuard authorization engine
+  - Request integrity and principal authentication
+  - Signed agent identity and delegation
+  - Task scope and provenance lineage
+  - Information-flow controls
+  - Policy, approval, and obligations
+      |
+      v
+Authorization decision
+      |
+      v
+Enforcement gateway (revalidation)
+      |
+      +---- ALLOW ----> Protected executor
+      |
+      +---- DENY / REVIEW / ERROR ----> Block execution
+      |
+      v
+Structured audit evidence
+```
 
-## Roadmap
+## MCP coverage
 
-- [ ] Formal threat model and security invariants
-- [ ] Policy schema and YAML policy loader
-- [x] Approval tokens bound to action hashes and expiry (v0.2.0)
-- [x] Security remediation, adversarial testing, and identity binding (v0.2.1)
-- [x] Trust-bound approvals, schema integrity, recipient fail-closed rules, and concurrency verification (v0.2.3)
-- [x] Execution-integrity binding for recipients, paths, and operation-aware adapters (v0.2.4)
-- [x] Trusted provenance and information-flow controls (v0.2.5)
-- [x] Deterministic YAML contextual policy engine and simulation foundation (v0.3.0)
-- [ ] Tool adapter interface and FastAPI integration
-- [ ] Simulated agent environment and adversarial benchmark scenarios
-- [ ] Baselines: tool allowlist only, blanket confirmation, contextual policy
-- [ ] Metrics: attack success rate, benign task completion, false-positive review rate, latency
-- [ ] Reproducible benchmark reports and documentation
+ContextGuard provides guarded paths for supported MCP client tool calls and resource reads, and a protected server-side tool execution integration. MCP discovery is pass-through. Server resource access, prompts, sampling, roots, and other unsupported capabilities are **not** claimed to be protected by this release. See [docs/mcp-integration.md](docs/mcp-integration.md).
 
-## Important limitation
+## Security boundaries and limitations
 
-The current gateway is an in-process reference implementation. It is only effective when all tool execution is forced through it. Path resolution follows existing symlinks but cannot eliminate post-validation filesystem races in a generic Python adapter. Production adapters must use OS-supported symlink-safe handles (for example `openat`/`O_NOFOLLOW` where available), and production deployment must isolate the executor, constrain filesystem and network access at the OS/container layer, authenticate and sign approvals out of process, and prevent alternate execution paths.
+ContextGuard is an enforcement framework, not a complete agent runtime or a replacement for host identity infrastructure. Production deployments remain responsible for principal authentication, issuer onboarding, private-key custody, and revocation authority.
 
-Classification is metadata and policy driven, not perfect semantic analysis of arbitrary natural-language content. Generated text is not automatically public. See [architecture](docs/ARCHITECTURE.md), [provenance](docs/DATA_PROVENANCE.md), and [policy language](docs/POLICY_LANGUAGE.md).
+The v0.5.0 SQLite backend and SDK coordination have defined limits: SDK-mediated mutation ordering is process-local; it does not provide distributed locking or fencing against separate processes or direct database writers. Authorization revalidation narrows stale-state windows but does not make remote asynchronous side effects transactionally atomic. The audit hash chain can detect changes relative to a trusted later record, but a database administrator able to rewrite the entire chain can also remove that evidence. Review the [threat model](docs/threat-model.md), [security model](docs/security-model.md), [limitations](docs/limitations.md), and [security findings](SECURITY-FINDINGS.md) before deployment.
+
+## Development and tests
+
+```bash
+python -m pip install -e ".[dev]"
+python -m pytest -q
+ruff check .
+mypy src
+```
+
+Run the benchmark CLI:
+
+```bash
+python -m contextguard.benchmarks --help
+```
+
+## Documentation
+
+- [Architecture](docs/architecture.md)
+- [Authorization engine](docs/authorization-engine.md)
+- [Security model](docs/security-model.md)
+- [Threat model](docs/threat-model.md)
+- [Identity and delegation](docs/identity-and-delegation.md)
+- [Policy reference](docs/policy-reference.md)
+- [Provenance and information flow](docs/provenance-and-information-flow.md)
+- [Approval system](docs/approval-system.md)
+- [Storage backends](docs/storage-backends.md)
+- [Configuration](docs/configuration.md)
+- [API reference](docs/api-reference.md)
+- [MCP integration](docs/mcp-integration.md)
+- [Limitations](docs/limitations.md)
+- [Security findings](SECURITY-FINDINGS.md)
+- [Changelog](CHANGELOG.md)
 
 ## License
 
-Apache-2.0. See `LICENSE`.
+MIT. See [LICENSE](LICENSE).
