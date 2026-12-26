@@ -4,7 +4,7 @@
 
 ContextGuard is a Python security framework that evaluates whether an agent action is permitted before the action reaches its executor. It provides a central authorization pipeline, cryptographically verifiable agent identity, explicit delegation, provenance-aware information-flow checks, policy evaluation, signed approvals, and an enforcement gateway.
 
-> **Release:** v0.5.0 — release candidate. The v0.5.0 feature set is frozen. See [SECURITY-FINDINGS.md](SECURITY-FINDINGS.md) and [docs/limitations.md](docs/limitations.md) for security boundaries and known limitations.
+> **Release:** v0.5.0 — release candidate. The v0.5.0 feature set is frozen. See [security findings](v0.5.0/SECURITY-FINDINGS.md) and [limitations](v0.5.0/docs/limitations.md) for security boundaries and known limitations.
 
 ## Why ContextGuard?
 
@@ -25,23 +25,19 @@ ContextGuard separates authorization from agent planning and places a policy-enf
 - **MCP integration** — guarded client tool calls and supported resource reads, plus protected server-side tool execution paths.
 - **Audit and benchmark tooling** — structured audit evidence and a reproducible scenario benchmark CLI.
 
-## Installation
+## Installation from source
 
-Python 3.13 or newer is required.
-
-```bash
-python -m pip install contextguard
-```
-
-For development from a clone:
+The v0.5.0 package source, metadata, examples, tests, and documentation are maintained together in the [v0.5.0 release directory](v0.5.0/).
 
 ```bash
 git clone https://github.com/Rishit0105/ContextGuard.git
-cd ContextGuard
+cd ContextGuard/v0.5.0
 python -m venv .venv
 # Activate the virtual environment, then:
 python -m pip install -e ".[dev]"
 ```
+
+Python 3.13 or newer is required. The root-level `pyproject.toml` belongs to the earlier repository baseline; use `v0.5.0/pyproject.toml` for this release.
 
 ## Quick start
 
@@ -59,7 +55,7 @@ else:
     print("Action was not executed:", result.decision.status.value)
 ```
 
-See the runnable [examples](examples/) for complete setup flows, including [basic agent protection](examples/basic_agent.py), [signed identity](examples/signed_agent_identity.py), [delegation](examples/delegation.py), [approval workflows](examples/approval_workflow.py), and [guarded MCP integrations](examples/).
+See the runnable [examples](v0.5.0/examples/) for complete setup flows, including [basic agent protection](v0.5.0/examples/basic_agent.py), [signed identity](v0.5.0/examples/signed_agent_identity.py), [delegation](v0.5.0/examples/delegation.py), [approval workflows](v0.5.0/examples/approval_workflow.py), and [guarded MCP integrations](v0.5.0/examples/).
 
 ## Authorization model
 
@@ -106,15 +102,17 @@ Structured audit evidence
 
 ## MCP coverage
 
-ContextGuard provides guarded paths for supported MCP client tool calls and resource reads, and a protected server-side tool execution integration. MCP discovery is pass-through. Server resource access, prompts, sampling, roots, and other unsupported capabilities are **not** claimed to be protected by this release. See [docs/mcp-integration.md](docs/mcp-integration.md).
+ContextGuard provides guarded paths for supported MCP client tool calls and resource reads, and a protected server-side tool execution integration. MCP discovery is pass-through. Server resource access, prompts, sampling, roots, and other unsupported capabilities are **not** claimed to be protected by this release. See [MCP integration](v0.5.0/docs/mcp-integration.md).
 
 ## Security boundaries and limitations
 
 ContextGuard is an enforcement framework, not a complete agent runtime or a replacement for host identity infrastructure. Production deployments remain responsible for principal authentication, issuer onboarding, private-key custody, and revocation authority.
 
-The v0.5.0 SQLite backend and SDK coordination have defined limits: SDK-mediated mutation ordering is process-local; it does not provide distributed locking or fencing against separate processes or direct database writers. Authorization revalidation narrows stale-state windows but does not make remote asynchronous side effects transactionally atomic. The audit hash chain can detect changes relative to a trusted later record, but a database administrator able to rewrite the entire chain can also remove that evidence. Review the [threat model](docs/threat-model.md), [security model](docs/security-model.md), [limitations](docs/limitations.md), and [security findings](SECURITY-FINDINGS.md) before deployment.
+The v0.5.0 SQLite backend and SDK coordination have defined limits: SDK-mediated mutation ordering is process-local; it does not provide distributed locking or fencing against separate processes or direct database writers. Authorization revalidation narrows stale-state windows but does not make remote asynchronous side effects transactionally atomic. The audit hash chain can detect changes relative to a trusted later record, but a database administrator able to rewrite the entire chain can also remove that evidence. Review the [threat model](v0.5.0/docs/threat-model.md), [security model](v0.5.0/docs/security-model.md), [limitations](v0.5.0/docs/limitations.md), and [security findings](v0.5.0/SECURITY-FINDINGS.md) before deployment.
 
 ## Development and tests
+
+Run these commands from the `v0.5.0/` directory:
 
 ```bash
 python -m pip install -e ".[dev]"
@@ -131,22 +129,22 @@ python -m contextguard.benchmarks --help
 
 ## Documentation
 
-- [Architecture](docs/architecture.md)
-- [Authorization engine](docs/authorization-engine.md)
-- [Security model](docs/security-model.md)
-- [Threat model](docs/threat-model.md)
-- [Identity and delegation](docs/identity-and-delegation.md)
-- [Policy reference](docs/policy-reference.md)
-- [Provenance and information flow](docs/provenance-and-information-flow.md)
-- [Approval system](docs/approval-system.md)
-- [Storage backends](docs/storage-backends.md)
-- [Configuration](docs/configuration.md)
-- [API reference](docs/api-reference.md)
-- [MCP integration](docs/mcp-integration.md)
-- [Limitations](docs/limitations.md)
-- [Security findings](SECURITY-FINDINGS.md)
-- [Changelog](CHANGELOG.md)
+- [Architecture](v0.5.0/docs/architecture.md)
+- [Authorization engine](v0.5.0/docs/authorization-engine.md)
+- [Security model](v0.5.0/docs/security-model.md)
+- [Threat model](v0.5.0/docs/threat-model.md)
+- [Identity and delegation](v0.5.0/docs/identity-and-delegation.md)
+- [Policy reference](v0.5.0/docs/policy-reference.md)
+- [Provenance and information flow](v0.5.0/docs/provenance-and-information-flow.md)
+- [Approval system](v0.5.0/docs/approval-system.md)
+- [Storage backends](v0.5.0/docs/storage-backends.md)
+- [Configuration](v0.5.0/docs/configuration.md)
+- [API reference](v0.5.0/docs/api-reference.md)
+- [MCP integration](v0.5.0/docs/mcp-integration.md)
+- [Limitations](v0.5.0/docs/limitations.md)
+- [Security findings](v0.5.0/SECURITY-FINDINGS.md)
+- [Changelog](v0.5.0/CHANGELOG.md)
 
 ## License
 
-MIT. See [LICENSE](LICENSE).
+Apache License 2.0. See [LICENSE](LICENSE).
