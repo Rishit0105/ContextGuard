@@ -63,3 +63,9 @@ The JSONL logger appends events when used normally. This is **not** tamper-evide
 - Perform approval authentication and token signing out of process, with keys inaccessible to agent and tool-worker processes.
 - Make audit storage tamper-evident and define retention/privacy controls.
 - Treat tool metadata, tool outputs, retrieved documents, and peer-agent messages as untrusted.
+# v0.3.1 additions
+
+Agent-controlled provenance labels are not authoritative: the trusted creation service derives classification from configured trusted metadata. External transfer resolves the complete lineage and fails closed when it cannot verify it. Policy inputs use canonical action fields and verified provenance, so a caller's original labels cannot override schema or provenance facts.
+
+Remaining threats include a malicious same-process caller, compromise of SQLite/audit storage, post-validation filesystem races, and a compromised local operator session. Production deployment requires out-of-process authentication, approval signing, provenance authority, isolated executors, and OS-enforced resource boundaries.
+

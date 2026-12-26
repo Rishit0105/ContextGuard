@@ -9,7 +9,14 @@ from contextguard.provenance import (
     DeclassificationService,
     ProvenanceClassification,
     ProvenanceStore,
+    TrustedProvenanceService,
 )
+
+
+def trusted(store, resource, tool, operation, classification, *, parent_ids=()):
+    return TrustedProvenanceService(store, DataClassificationService({resource: classification})).create(
+        origin_resource=resource, origin_tool=tool, origin_operation=operation, parent_ids=parent_ids
+    )
 
 
 def test_agent_cannot_lower_trusted_classification_and_unknown_is_explicit():
@@ -20,9 +27,9 @@ def test_agent_cannot_lower_trusted_classification_and_unknown_is_explicit():
 
 def test_provenance_parents_and_external_flow_are_enforced():
     store = ProvenanceStore()
-    public = store.add(DataProvenance("api", "api", "fetch", ProvenanceClassification.PUBLIC))
-    confidential = store.add(DataProvenance("db", "database", "read", ProvenanceClassification.CONFIDENTIAL))
-    mixed = store.add(DataProvenance("report", "document", "create", ProvenanceClassification.CONFIDENTIAL, parent_ids=(public.provenance_id, confidential.provenance_id)))
+    public = trusted(store, "api", "api", "fetch", ProvenanceClassification.PUBLIC)
+    confidential = trusted(store, "db", "database", "read", ProvenanceClassification.CONFIDENTIAL)
+    mixed = trusted(store, "report", "document", "create", ProvenanceClassification.CONFIDENTIAL, parent_ids=(public.provenance_id, confidential.provenance_id))
     action = ActionRequest("a", "t", "u", "email", "send", recipient="ok@example.com", provenance_ids=frozenset({mixed.provenance_id}), arguments={"subject": "r", "to": "ok@example.com"})
     context = TaskContext("t", "u", "send", frozenset({"email"}), approved_recipients=frozenset({"ok@example.com"}))
     assert "confidential_provenance" in PolicyEngine(provenance_store=store).evaluate(action, context).reasons[0]
@@ -37,7 +44,7 @@ def test_missing_and_modified_provenance_fail_closed():
 
 def test_declassification_requires_authority_and_nonce_is_single_use():
     store = ProvenanceStore()
-    record = store.add(DataProvenance("secret", "file", "read", ProvenanceClassification.CONFIDENTIAL))
+    record = trusted(store, "secret", "file", "read", ProvenanceClassification.CONFIDENTIAL)
     service = DeclassificationService(store)
     human = AuthenticatedHuman("admin", "test", "session")
     with pytest.raises(PermissionError): service.declassify(record, ProvenanceClassification.INTERNAL, "need", AuthorizedDeclassifier(human))

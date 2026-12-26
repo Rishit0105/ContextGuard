@@ -25,12 +25,24 @@ class ProvenanceStore:
         self._conn.commit()
 
     def add(self, record: DataProvenance) -> DataProvenance:
+        """Reject agent-created records; use TrustedProvenanceService instead."""
+        raise PermissionError("trusted_provenance_service_required")
+
+    def _add_verified(self, record: DataProvenance, *, declassification_authorized: bool = False) -> DataProvenance:
+        """Internal persistence entry point used only by trusted authorities.
+
+        Python privacy is architectural separation, not process isolation.  A
+        production authority must live outside an agent-controlled process.
+        """
         payload = _payload(record)
         fingerprint = _fingerprint(payload)
         with self._conn:
             for parent in record.parent_ids:
                 if self._conn.execute("SELECT 1 FROM provenance WHERE id = ?", (parent,)).fetchone() is None:
                     raise ProvenanceIntegrityError(f"missing_parent:{parent}")
+            parent_classification = self.resolve_classification(record.parent_ids) if record.parent_ids else None
+            if parent_classification is not None and record.classification < parent_classification and not declassification_authorized:
+                raise ProvenanceIntegrityError("provenance_classification_downgrade")
             self._conn.execute("INSERT INTO provenance VALUES (?, ?, ?)", (record.provenance_id, canonical_json(payload), fingerprint))
         return replace(record, integrity_fingerprint=fingerprint)
 
@@ -47,6 +59,36 @@ class ProvenanceStore:
         if not provenance_ids:
             raise ProvenanceIntegrityError("missing_provenance")
         return [self.get(item) for item in sorted(provenance_ids)]
+
+    def resolve_lineage(self, provenance_ids: frozenset[str] | tuple[str, ...]) -> list[DataProvenance]:
+        """Return every verified ancestor, detecting cycles and downgraded children."""
+        if not provenance_ids:
+            raise ProvenanceIntegrityError("missing_provenance")
+        visiting: set[str] = set()
+        visited: set[str] = set()
+        ordered: list[DataProvenance] = []
+
+        def visit(identifier: str) -> ProvenanceClassification:
+            if identifier in visiting:
+                raise ProvenanceIntegrityError("provenance_cycle")
+            record = self.get(identifier)  # validates the stored fingerprint
+            if identifier in visited:
+                return record.classification
+            visiting.add(identifier)
+            parent_classes = [visit(parent) for parent in record.parent_ids]
+            visiting.remove(identifier)
+            if parent_classes and record.classification < max(parent_classes):
+                raise ProvenanceIntegrityError("provenance_classification_downgrade")
+            visited.add(identifier)
+            ordered.append(record)
+            return record.classification
+
+        for identifier in sorted(provenance_ids):
+            visit(identifier)
+        return ordered
+
+    def resolve_classification(self, provenance_ids: frozenset[str] | tuple[str, ...]) -> ProvenanceClassification:
+        return max((record.classification for record in self.resolve_lineage(provenance_ids)), default=ProvenanceClassification.UNKNOWN)
 
     def record_declassification(self, provenance_id: str, original: ProvenanceClassification, resulting: ProvenanceClassification, reason: str, principal: str, nonce: str) -> None:
         with self._conn:

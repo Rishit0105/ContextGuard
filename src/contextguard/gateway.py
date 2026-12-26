@@ -10,6 +10,8 @@ from .policy import PolicyEngine
 from .tokens import ExpiredToken, InvalidToken, TokenPayload, TokenReplay
 from .policies.engine import ContextualPolicyEngine, PolicyEvaluationContext
 from .policies.models import PolicyEffect
+from .policies.obligations import ObligationError, PolicyObligationRegistry
+from .provenance.models import ProvenanceClassification
 
 
 class ActionBlocked(RuntimeError):
@@ -32,6 +34,40 @@ class ReplayDetected(ApprovalError):
     """Token was already consumed or revoked."""
 
 
+class ExecutionObserver:
+    """Optional public lifecycle callbacks for execution instrumentation."""
+
+    def evaluation_started(self) -> None: pass
+    def decision_returned(self, result: Any) -> None: pass
+    def executor_invoked(self) -> None: pass
+    def execution_completed(self, value: Any) -> None: pass
+    def execution_failed(self, exc: BaseException) -> None: pass
+
+
+class _SafeObserver:
+    """Wraps an ExecutionObserver to isolate callback exceptions.
+
+    Observer callbacks may fail without affecting policy evaluation or execution.
+    Exceptions are silently absorbed to prevent observation from altering security outcomes.
+    """
+
+    def __init__(self, observer: ExecutionObserver | None) -> None:
+        self._observer = observer
+
+    def __getattr__(self, name: str) -> Any:
+        if self._observer is None:
+            return lambda *args, **kwargs: None
+        attr = getattr(self._observer, name)
+        if callable(attr):
+            def _safe_wrapper(*args: Any, **kwargs: Any) -> None:
+                try:
+                    return attr(*args, **kwargs)
+                except BaseException:
+                    pass
+            return _safe_wrapper
+        return attr
+
+
 class ExecutionGateway:
     """Enforces policy before invoking a registered tool.
 
@@ -49,10 +85,11 @@ class ExecutionGateway:
        from the policy's canonical immutable action.
     """
 
-    def __init__(self, policy: PolicyEngine | None = None, audit: JsonlAuditLogger | None = None, contextual_policy: ContextualPolicyEngine | None = None) -> None:
+    def __init__(self, policy: PolicyEngine | None = None, audit: JsonlAuditLogger | None = None, contextual_policy: ContextualPolicyEngine | None = None, obligation_registry: PolicyObligationRegistry | None = None) -> None:
         self.policy = policy or PolicyEngine()
         self.audit = audit or JsonlAuditLogger()
         self.contextual_policy = contextual_policy
+        self.obligations = obligation_registry or PolicyObligationRegistry()
         self._tools: dict[tuple[str, str], Callable[[str, Any], Any]] = {}
 
     def register_tool(
@@ -65,23 +102,56 @@ class ExecutionGateway:
         self._tools[key] = executor
 
     def execute(self, action: ActionRequest, context: TaskContext, *,
-                approval_token: str | None = None) -> Any:
-        result = self.policy.evaluate(action, context)
+                approval_token: str | None = None,
+                observer: ExecutionObserver | None = None) -> Any:
+        safe_obs = _SafeObserver(observer)
+        safe_obs.evaluation_started()
 
-        contextual = None
-        if self.contextual_policy is not None:
-            contextual = self.contextual_policy.evaluate(PolicyEvaluationContext(action, context))
-            self.contextual_policy.assert_current(contextual)
-            if contextual.effect == PolicyEffect.DENY:
-                self.audit.record(action, result, "contextual_policy_blocked")
-                raise ActionBlocked("contextual_policy_denied:" + ";".join(contextual.reason_codes))
+        try:
+            result = self.policy.evaluate(action, context)
+        except BaseException as exc:
+            safe_obs.execution_failed(exc)
+            raise
+
+        effective_decision = result.decision
 
         if result.decision == Decision.DENY:
+            safe_obs.decision_returned(type("MockResult", (), {"decision": Decision.DENY})())
             self.audit.record(action, result, "blocked")
             raise ActionBlocked(";".join(result.reasons))
 
         final_action = result.action or action
-        if result.decision == Decision.REVIEW or (contextual is not None and contextual.effect == PolicyEffect.REVIEW):
+
+        contextual = None
+        obligation_requires_review = False
+        if self.contextual_policy is not None:
+            trusted = result.trusted_classification or ProvenanceClassification.UNKNOWN
+            policy_context = PolicyEvaluationContext(final_action, context, trusted, provenance_ids=final_action.provenance_ids)
+            contextual = self.contextual_policy.evaluate(policy_context)
+            self.contextual_policy.assert_current(contextual)
+            if contextual.effect == PolicyEffect.DENY:
+                effective_decision = Decision.DENY
+                safe_obs.decision_returned(type("MockResult", (), {"decision": Decision.DENY})())
+                self.audit.record(final_action, result, "contextual_policy_blocked")
+                raise ActionBlocked("contextual_policy_denied:" + ";".join(contextual.reason_codes))
+            if contextual.effect == PolicyEffect.REVIEW:
+                effective_decision = Decision.REVIEW
+            try:
+                obligation_requires_review = self.obligations.enforce(contextual.obligations, policy_context, audit_available=self.audit is not None)
+            except ObligationError as exc:
+                effective_decision = Decision.DENY
+                safe_obs.decision_returned(type("MockResult", (), {"decision": Decision.DENY})())
+                self.audit.record(final_action, result, "obligation_blocked")
+                raise ActionBlocked(str(exc)) from exc
+            if obligation_requires_review:
+                effective_decision = Decision.REVIEW
+
+        if result.decision == Decision.REVIEW or obligation_requires_review or (contextual is not None and contextual.effect == PolicyEffect.REVIEW):
+            effective_decision = Decision.REVIEW
+
+        safe_obs.decision_returned(type("MockResult", (), {"decision": effective_decision})())
+
+        if effective_decision == Decision.REVIEW:
             if not approval_token:
                 self.audit.record(action, result, "awaiting_approval")
                 raise ActionBlocked("approval_required:" + ";".join(result.reasons))
@@ -93,7 +163,14 @@ class ExecutionGateway:
             raise ActionBlocked("tool_not_registered")
 
         self.audit.record(final_action, result, "approved_for_execution")
-        return executor(final_action.operation, final_action.arguments)
+        safe_obs.executor_invoked()
+        try:
+            value = executor(final_action.operation, final_action.arguments)
+        except BaseException as exc:
+            safe_obs.execution_failed(exc)
+            raise
+        safe_obs.execution_completed(value)
+        return value
 
     def _acquire_approval(
         self, action: ActionRequest, context: TaskContext, raw_token: str
@@ -133,7 +210,7 @@ class ExecutionGateway:
 
         p_action = payload.action
         for field in ("action_id", "user_id", "task_id", "tool", "operation", "resource",
-                      "recipient", "recipients", "external", "destructive"):
+                      "recipient", "recipients", "provenance_ids", "external", "destructive"):
             if getattr(p_action, field) != getattr(action, field):
                 raise InvalidApprovalToken(f"token_{field}_mismatch")
 

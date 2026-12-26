@@ -1,0 +1,40 @@
+[build-system]
+requires = ["setuptools>=69", "wheel"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "contextguard"
+version = "0.5.0"
+description = "Context-aware authorization and execution enforcement for autonomous agents"
+readme = "README.md"
+requires-python = ">=3.13"
+license = "MIT"
+license-files = ["LICENSE"]
+keywords = ["authorization", "agent-security", "policy", "MCP"]
+dependencies = [
+    "pydantic>=2.7",
+    "cryptography>=42",
+    "PyYAML>=6.0",
+    "mcp>=1.0,<2",
+]
+
+[project.optional-dependencies]
+dev = ["pytest>=8", "pytest-asyncio>=0.23", "hypothesis>=6", "mypy>=1.10", "ruff>=0.5", "build>=1.2", "types-PyYAML>=6.0"]
+
+[project.scripts]
+contextguard = "contextguard.cli:main"
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.setuptools.package-data]
+"contextguard.policy" = ["examples/*.yaml"]
+
+[tool.pytest.ini_options]
+asyncio_mode = "auto"
+asyncio_default_fixture_loop_scope = "function"
+testpaths = ["tests"]
+pythonpath = ["src"]
+
+[tool.ruff]
+target-version = "py313"

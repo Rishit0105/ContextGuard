@@ -60,3 +60,7 @@ To transition ContextGuard from a research prototype to a hardened production sy
 ## 5. Audit-log limitation
 
 `JsonlAuditLogger` appends JSONL records. It does not use a signature, hash chain, WORM storage, or remote witness, so it is not tamper-evident. Cryptographic audit integrity is neither implemented nor claimed.
+# v0.3.1 declassification and process-boundary limitation
+
+The local trusted operator and declassification authority are research-prototype roles. Their Python objects are not protected from arbitrary code executing in the same process. The authority records declassification events and preserves the original provenance link, but it is not production authentication, signing, or isolation. Production systems must place human authentication, authorization, signing keys, and provenance creation in independently protected processes or services.
+

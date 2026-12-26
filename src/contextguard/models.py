@@ -159,9 +159,10 @@ class ActionRequest:
 class PolicyDecision:
     decision: Decision
     reasons: tuple[str, ...]
-    policy_version: str = "0.2.4"
+    policy_version: str = "0.3.1"
     risk_score: int = 0
     action: ActionRequest | None = None
+    trusted_classification: Any | None = None
 
     @property
     def permitted(self) -> bool:

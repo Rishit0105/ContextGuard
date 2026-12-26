@@ -4,6 +4,7 @@ from __future__ import annotations
 from enum import StrEnum
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator
+from ..models import freeze
 
 
 class PolicyEffect(StrEnum):
@@ -17,6 +18,11 @@ class PolicyCondition(BaseModel):
     field: str
     operator: str
     value: object | None = None
+
+    @field_validator("value")
+    @classmethod
+    def freeze_operand(cls, value: object | None) -> object | None:
+        return freeze(value)
 
 
 class PolicyRule(BaseModel):

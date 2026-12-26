@@ -32,7 +32,7 @@ class PolicyEngine:
     authority and gateway; when unset it lazily creates a standalone one.
     """
 
-    VERSION = "0.2.4"
+    VERSION = "0.3.1"
 
     def __init__(
         self,
@@ -68,9 +68,7 @@ class PolicyEngine:
             if self.provenance_store is None:
                 return self._deny(["provenance_store_unavailable"], 100)
             try:
-                trusted_classification = aggregate_classification(
-                    self.provenance_store.resolve(action.provenance_ids)
-                )
+                trusted_classification = self.provenance_store.resolve_classification(action.provenance_ids)
             except ProvenanceIntegrityError as exc:
                 return self._deny([str(exc)], 100)
 
@@ -154,12 +152,8 @@ class PolicyEngine:
             risk += 30
 
         if reasons:
-            return PolicyDecision(
-                Decision.REVIEW, tuple(reasons), self.VERSION, min(risk, 100), action=classified_action
-            )
-        return PolicyDecision(
-            Decision.ALLOW, ("within_approved_task_scope",), self.VERSION, min(risk, 100), action=classified_action
-        )
+            return PolicyDecision(Decision.REVIEW, tuple(reasons), self.VERSION, min(risk, 100), action=classified_action, trusted_classification=trusted_classification)
+        return PolicyDecision(Decision.ALLOW, ("within_approved_task_scope",), self.VERSION, min(risk, 100), action=classified_action, trusted_classification=trusted_classification)
 
     def _deny(self, reasons: list[str], risk: int) -> PolicyDecision:
         return PolicyDecision(Decision.DENY, tuple(reasons), self.VERSION, risk)

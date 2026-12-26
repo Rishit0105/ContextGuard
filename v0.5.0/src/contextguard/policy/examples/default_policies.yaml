@@ -1,0 +1,33 @@
+policies:
+  - policy_id: public-document-read
+    policy_version: "1"
+    description: Permit reads for documents classified public
+    enabled: true
+    priority: 20
+    conditions:
+      action_types: [read]
+      resources: [documents/*]
+      classifications: [PUBLIC]
+    decision: ALLOW
+
+  - policy_id: external-confidential-transfer
+    policy_version: "1"
+    description: Require review for confidential transfer operations
+    enabled: true
+    priority: 50
+    conditions:
+      action_types: [send, upload, export]
+      classifications: [CONFIDENTIAL, RESTRICTED]
+    approval_required: true
+    obligations: [audit]
+    decision: REVIEW
+
+  - policy_id: restricted-resource-write
+    policy_version: "1"
+    description: Deny writes and deletes on restricted resources
+    enabled: true
+    priority: 100
+    conditions:
+      action_types: [write, delete]
+      resources: [restricted/*]
+    decision: DENY

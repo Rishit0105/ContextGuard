@@ -8,6 +8,7 @@ from uuid import uuid4
 from ..models import ActionRequest, TaskContext
 from ..provenance.models import ProvenanceClassification
 from .models import PolicyEffect, PolicySet
+from .registry import PolicyRegistry
 
 
 @dataclass(frozen=True, slots=True)
@@ -16,6 +17,7 @@ class PolicyEvaluationContext:
     task: TaskContext
     classification: ProvenanceClassification = ProvenanceClassification.UNKNOWN
     environment_trust_level: str | None = None
+    provenance_ids: frozenset[str] = frozenset()
 
 
 @dataclass(frozen=True, slots=True)
@@ -32,7 +34,12 @@ class PolicyDecision:
 
 
 class ContextualPolicyEngine:
-    def __init__(self, policy_set: PolicySet) -> None: self.policy_set = policy_set
+    def __init__(self, policy_set: PolicySet | PolicyRegistry) -> None:
+        self.registry = policy_set if isinstance(policy_set, PolicyRegistry) else PolicyRegistry(policy_set)
+
+    @property
+    def policy_set(self) -> PolicySet:
+        return self.registry.active
 
     def evaluate(self, context: PolicyEvaluationContext) -> PolicyDecision:
         matches = []
@@ -53,7 +60,7 @@ class ContextualPolicyEngine:
 def _match(field: str, operator: str, expected: object | None, context: PolicyEvaluationContext) -> bool:
     value = _value(field, context)
     if value is None and operator != "exists": return False
-    if operator == "exists": return bool(value) == bool(expected)
+    if operator == "exists": return (value is not None) == expected
     if operator == "eq": return value == expected
     if operator == "neq": return value != expected
     if operator == "in": return value in expected
@@ -66,5 +73,5 @@ def _match(field: str, operator: str, expected: object | None, context: PolicyEv
 
 
 def _value(field: str, ctx: PolicyEvaluationContext) -> object:
-    values = {"user.id": ctx.task.user_id, "task.id": ctx.task.task_id, "task.goal": ctx.task.user_goal, "action.tool": ctx.action.tool, "action.operation": ctx.action.operation, "action.resource": ctx.action.resource, "action.recipient": ctx.action.recipient, "data.classification": ctx.classification.name, "data.provenance": ctx.action.provenance_ids, "environment.trust_level": ctx.environment_trust_level}
+    values = {"user.id": ctx.task.user_id, "task.id": ctx.task.task_id, "task.goal": ctx.task.user_goal, "action.tool": ctx.action.tool, "action.operation": ctx.action.operation, "action.resource": ctx.action.resource, "action.recipient": ctx.action.recipient, "data.classification": ctx.classification.name, "data.provenance": ctx.provenance_ids, "environment.trust_level": ctx.environment_trust_level}
     return values[field]

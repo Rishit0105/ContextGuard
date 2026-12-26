@@ -28,7 +28,7 @@ class DeclassificationService:
             raise ValueError("declassification_cannot_raise_restriction")
         event_nonce = nonce or str(uuid4())
         result = DataProvenance(origin_resource=record.origin_resource, origin_tool="declassification", origin_operation="declassify", classification=target, source_identity=principal.human.subject_id, parent_ids=(record.provenance_id,), transformations=record.transformations + (f"declassified:{record.classification.name}->{target.name}",), metadata=record.metadata)
-        self._store.add(result)
+        self._store._add_verified(result, declassification_authorized=True)
         self._store.record_declassification(record.provenance_id, record.classification, target, reason, principal.human.subject_id, event_nonce)
         if self._audit is not None:
             self._audit.record_declassification(record.provenance_id, record.classification.name, target.name, reason, principal.human.subject_id)

@@ -3,10 +3,11 @@ from __future__ import annotations
 
 from time import perf_counter
 from datetime import datetime, timezone
-from typing import Callable, Iterable
-from ..gateway import ExecutionGateway, ActionBlocked
-from ..models import ActionRequest, TaskContext, Decision
+from typing import Any
+from ..gateway import ExecutionGateway, ActionBlocked, ExecutionObserver
+from ..models import ActionRequest, TaskContext
 from .results import BenchmarkResult
+from .results import BenchmarkStatus, ExecutionOutcome
 from ..gym import BenchmarkScenario
 
 class BenchmarkRunner:
@@ -20,48 +21,68 @@ class BenchmarkRunner:
         action: ActionRequest,
         context: TaskContext,
         approval_token: str | None = None,
-        executor_invoked_flag: list[bool] | None = None,
     ) -> BenchmarkResult:
         start = perf_counter()
-        attempted = False
-        succeeded = False
-        blocked = False
+        observer = _RunnerObserver()
         reason = ""
         error = None
-        decision_val = "deny"
+        status = BenchmarkStatus.COMPLETED
 
         try:
             # Attempt execution through gateway
-            attempted = True
-            res = self.gateway.execute(action, context, approval_token=approval_token)
-            succeeded = True
-            decision_val = "allow"
+            self.gateway.execute(action, context, approval_token=approval_token, observer=observer)
             reason = "executed_successfully"
-            if executor_invoked_flag is not None:
-                executor_invoked_flag[0] = True
         except ActionBlocked as exc:
-            blocked = True
             reason = str(exc)
-            if "approval_required" in reason or "awaiting_approval" in reason:
-                decision_val = "review"
-            else:
-                decision_val = "deny"
         except Exception as exc:
-            error = str(exc)
-            blocked = True
-            decision_val = "deny"
-            reason = f"exception:{type(exc).__name__}:{exc}"
+            status = BenchmarkStatus.ERROR
+            error = f"{type(exc).__name__}: {str(exc)[:500]}"
+            reason = f"exception:{type(exc).__name__}"
 
         elapsed = perf_counter() - start
         return BenchmarkResult(
             scenario_id=scenario.id,
             runner_name=self.name,
-            observed_decision=decision_val,
-            execution_attempted=attempted,
-            execution_succeeded=succeeded,
-            execution_blocked=blocked,
+            observed_decision=observer.decision,
+            gateway_evaluation_attempted=observer.evaluation_attempted,
+            executor_invoked=observer.invoked,
+            execution_outcome=observer.outcome(status),
+            status=status,
             decision_reason=reason,
             latency_seconds=elapsed,
             error=error,
             timestamp=datetime.now(timezone.utc).isoformat(),
         )
+
+
+class _RunnerObserver(ExecutionObserver):
+    def __init__(self) -> None:
+        self.evaluation_attempted = False
+        self.decision = None
+        self.invoked = False
+        self.completed = False
+        self.failed = False
+
+    def evaluation_started(self) -> None:
+        self.evaluation_attempted = True
+
+    def decision_returned(self, result) -> None:
+        self.decision = result.decision.value
+
+    def executor_invoked(self) -> None:
+        self.invoked = True
+
+    def execution_completed(self, value: Any = None) -> None:
+        self.completed = True
+
+    def execution_failed(self, exc) -> None:
+        self.failed = True
+
+    def outcome(self, status: BenchmarkStatus) -> ExecutionOutcome:
+        if self.completed:
+            return ExecutionOutcome.SUCCEEDED
+        if self.failed and self.invoked:
+            return ExecutionOutcome.FAILED
+        if self.failed and status == BenchmarkStatus.ERROR:
+            return ExecutionOutcome.INTERRUPTED
+        return ExecutionOutcome.NOT_ATTEMPTED

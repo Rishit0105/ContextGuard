@@ -1,4 +1,6 @@
 """ContextGuard: contextual runtime authorization for AI agents."""
+__version__ = "0.4.0"
+
 from .approval import (
     ApprovalAuthority,
     ApprovalAuthorityError,
