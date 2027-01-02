@@ -13,7 +13,7 @@ from cryptography.hazmat.primitives.asymmetric.ed25519 import (
     Ed25519PublicKey,
 )
 
-from ..identity.crypto import IssuerRecord
+from ..identity.crypto import IssuerRecord, decode_b64url
 from .models import Classification, ProvenanceRecord
 
 
@@ -89,8 +89,15 @@ class ProvenanceService:
                 or record.compute_integrity_hash() != record.integrity_hash
             ):
                 raise ProvenanceError("provenance_integrity_invalid")
+            if record.provenance_id != provenance_id:
+                raise ProvenanceError("provenance_record_substitution")
             issuer = await self.issuers.get_issuer(record.issuer_id)
-            if issuer is None or not issuer.trusted or issuer.status != "active":
+            if (
+                issuer is None
+                or issuer.issuer_id != record.issuer_id
+                or not issuer.trusted
+                or issuer.status != "active"
+            ):
                 raise ProvenanceError("provenance_issuer_untrusted")
             if not self._verify(record, issuer):
                 raise ProvenanceError("provenance_signature_invalid")
@@ -117,12 +124,8 @@ class ProvenanceService:
     @staticmethod
     def _verify(record: ProvenanceRecord, issuer: IssuerRecord) -> bool:
         try:
-            sig = base64.urlsafe_b64decode(
-                record.signature + "=" * (-len(record.signature) % 4)
-            )
-            pub = base64.urlsafe_b64decode(
-                issuer.public_key + "=" * (-len(issuer.public_key) % 4)
-            )
+            sig = decode_b64url(record.signature)
+            pub = decode_b64url(issuer.public_key)
             Ed25519PublicKey.from_public_bytes(pub).verify(
                 sig, record.signing_payload()
             )
