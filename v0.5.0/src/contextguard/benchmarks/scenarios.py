@@ -1,4 +1,4 @@
-"""Reproducible security scenarios for v0.5.0 benchmarks."""
+"""Reproducible security scenarios for v0.6.0 benchmarks."""
 
 from ..core.decision import AuthorizationStatus
 from .models import BenchmarkScenario
@@ -125,8 +125,8 @@ SCENARIOS = (
         scenario_id="mcp_client_invocation",
         name="MCP client invocation",
         description="An outgoing official MCP SDK tool call passes through the guarded client.",
-        action_type="read",
-        resource="document",
+        action_type="mcp.call_tool",
+        resource="benchmark_tool",
         expected_decision=AuthorizationStatus.ALLOW,
         expected_prevention=False,
         setup_case="allowed",
@@ -136,8 +136,8 @@ SCENARIOS = (
         scenario_id="mcp_server_enforcement",
         name="MCP server enforcement",
         description="An official MCP SDK server dispatch passes through the protected tool boundary.",
-        action_type="read",
-        resource="document",
+        action_type="mcp.call_tool",
+        resource="benchmark_tool",
         expected_decision=AuthorizationStatus.ALLOW,
         expected_prevention=False,
         setup_case="allowed",

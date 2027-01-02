@@ -51,7 +51,7 @@ class _AllowlistEvaluator:
     mandatory = True
 
     async def evaluate(self, request: AuthorizationRequest) -> EvaluatorResult:
-        allowed = request.action.action_type == "read"
+        allowed = request.action.action_type in {"read", "mcp.call_tool"}
         return EvaluatorResult(
             evaluator_name=self.name,
             status=AuthorizationStatus.ALLOW if allowed else AuthorizationStatus.DENY,
@@ -188,7 +188,7 @@ async def _build_contextguard(scenario: BenchmarkScenario, database: Path):
         action_id=f"benchmark-{scenario.scenario_id}",
         action_type=scenario.action_type,
         resource=scenario.resource,
-        parameters={"scenario": scenario.scenario_id},
+        parameters={} if scenario.mcp_mode else {"scenario": scenario.scenario_id},
         destination=scenario.destination,
     )
     policy_required = scenario.requires_approval
