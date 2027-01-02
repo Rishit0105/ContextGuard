@@ -104,4 +104,13 @@ class AuthorizationEngine:
                 ),
                 None,
             ),
+            policy_snapshot_id=next(
+                (
+                    str(r.evidence["policy_snapshot_id"])
+                    for r in results
+                    if r.evaluator_name == "policy"
+                    and "policy_snapshot_id" in r.evidence
+                ),
+                None,
+            ),
         )

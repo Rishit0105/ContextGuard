@@ -30,6 +30,7 @@ class Approval(BaseModel):
     destination: str | None = None
     resource_scope: str = Field(min_length=1)
     policy_version: str = Field(min_length=1)
+    policy_snapshot_id: str | None = None
     issuer_id: str = Field(min_length=1)
     issued_at: datetime
     expires_at: datetime
@@ -45,8 +46,13 @@ class Approval(BaseModel):
         return self
 
     def signing_payload(self) -> bytes:
+        payload = self.model_dump(mode="json", exclude={"signature"})
+        # Preserve signatures issued by the v0.5 schema, which did not contain
+        # this optional snapshot field.
+        if self.policy_snapshot_id is None:
+            payload.pop("policy_snapshot_id", None)
         return json.dumps(
-            self.model_dump(mode="json", exclude={"signature"}),
+            payload,
             sort_keys=True,
             separators=(",", ":"),
             allow_nan=False,

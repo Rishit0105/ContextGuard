@@ -1,5 +1,7 @@
 """Deterministic deny-overrides policy evaluation and structured traces."""
 
+import hashlib
+import json
 from dataclasses import dataclass
 from fnmatch import fnmatchcase
 
@@ -27,11 +29,45 @@ class PolicyEngine:
             raise ValueError("duplicate_policy_id")
         self.policies = policies
         self.default_effect = default_effect
+        self.snapshot_id = self._snapshot_id(policies)
 
     def replace_policies(self, policies: tuple[Policy, ...]) -> None:
         if len({p.policy_id for p in policies}) != len(policies):
             raise ValueError("duplicate_policy_id")
         self.policies = policies
+        self.snapshot_id = self._snapshot_id(policies)
+
+    @staticmethod
+    def _snapshot_id(policies: tuple[Policy, ...]) -> str:
+        payload = []
+        for policy in sorted(policies, key=lambda item: item.policy_id):
+            conditions = policy.conditions
+            payload.append(
+                {
+                    "policy_id": policy.policy_id,
+                    "policy_version": policy.policy_version,
+                    "description": policy.description,
+                    "enabled": policy.enabled,
+                    "priority": policy.priority,
+                    "conditions": {
+                        name: sorted(getattr(conditions, name))
+                        for name in (
+                            "agent_ids",
+                            "capabilities",
+                            "action_types",
+                            "resources",
+                            "task_types",
+                            "destinations",
+                            "classifications",
+                        )
+                    },
+                    "approval_required": policy.approval_required,
+                    "obligations": sorted(policy.obligations),
+                    "decision": policy.decision.value,
+                }
+            )
+        canonical = json.dumps(payload, sort_keys=True, separators=(",", ":"))
+        return hashlib.sha256(canonical.encode("utf-8")).hexdigest()
 
     def evaluate(
         self, request: AuthorizationRequest, *, classification: str = "unknown"
