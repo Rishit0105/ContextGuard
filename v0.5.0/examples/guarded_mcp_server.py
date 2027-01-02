@@ -4,7 +4,7 @@ import asyncio
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
-from _support import create_demo
+from _support import bind_mcp_request, create_demo
 from mcp import types
 from mcp.server.lowlevel import Server
 from mcp.shared.memory import create_connected_server_and_client_session
@@ -14,13 +14,21 @@ from contextguard import GuardedMCPServer
 
 async def main():
     with TemporaryDirectory(prefix="contextguard-mcp-server-") as folder:
-        guard, request, _, _ = await create_demo(database=Path(folder) / "mcp.db")
+        guard, request, _, agent_key = await create_demo(
+            database=Path(folder) / "mcp.db",
+            action_type="mcp.call_tool",
+            resource="read_document",
+        )
         server = Server("example-protected-server")
         protected = GuardedMCPServer(
             server=server,
             guard=guard,
-            request_factory=lambda tool_name, arguments, trusted_transport_context: (
-                request
+            request_factory=lambda tool_name, arguments, trusted_transport_context: bind_mcp_request(
+                request,
+                agent_key,
+                "mcp.call_tool",
+                tool_name,
+                arguments,
             ),
         )
 

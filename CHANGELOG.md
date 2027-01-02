@@ -2,6 +2,15 @@
 
 All notable changes to this project will be documented in this file.
 
+## [0.6.0] - 2027-01-02
+
+- Added cross-instance SQLite revision fencing (schema v4) for authorization-to-invocation consistency, concurrent approval replay marking, and full-initialization lock retry.
+- Added policy snapshot identifiers, serialized per-Guard authorization and revalidation locking, and `register_policy(..., activate=...)`.
+- Added canonical audit verification diagnostics, JSONL export (`export_audit_log()`), and opt-in external Ed25519 signed checkpoints (`create_audit_checkpoint` / `verify_audit_checkpoint`).
+- Added record/issuer ID substitution checks, leaf-delegation verification, canonical Base64 URL checks, and stricter MCP request binding.
+- Expanded test suite to 134 passing tests (21 unit, 43 integration, 70 security), including spawned-process concurrency, failure-injection, audit integrity, policy hardening, and adversarial MCP tests.
+- Release notes: [`v0.5.0/docs/release-notes-v0.6.0.md`](v0.5.0/docs/release-notes-v0.6.0.md). Not pushed or tagged yet pending release acceptance.
+
 ## [0.3.1] - 2026-11-16
 
 ### Added

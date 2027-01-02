@@ -4,7 +4,7 @@
 
 ContextGuard is a Python security framework that evaluates whether an agent action is permitted before the action reaches its executor. It provides a central authorization pipeline, cryptographically verifiable agent identity, explicit delegation, provenance-aware information-flow checks, policy evaluation, signed approvals, and an enforcement gateway.
 
-> **Release:** v0.5.0 — release candidate. The v0.5.0 feature set is frozen. See [security findings](v0.5.0/SECURITY-FINDINGS.md) and [limitations](v0.5.0/docs/limitations.md) for security boundaries and known limitations.
+> **Development:** v0.6.0 on `develop/v0.6.0`. The source package remains in [`v0.5.0/`](v0.5.0/) during development. See the [v0.6.0 security model](v0.5.0/docs/v0.6.0-security-model.md), [audit integrity](v0.5.0/docs/audit-integrity.md), and [limitations](v0.5.0/docs/limitations.md). This branch is not an independently audited or certified release.
 
 ## Why ContextGuard?
 
@@ -27,7 +27,7 @@ ContextGuard separates authorization from agent planning and places a policy-enf
 
 ## Installation from source
 
-The v0.5.0 package source, metadata, examples, tests, and documentation are maintained together in the [v0.5.0 release directory](v0.5.0/).
+The current package source, metadata, examples, tests, and documentation are maintained together in [`v0.5.0/`](v0.5.0/) during v0.6.0 development.
 
 ```bash
 git clone https://github.com/Rishit0105/ContextGuard.git
@@ -108,7 +108,7 @@ ContextGuard provides guarded paths for supported MCP client tool calls and reso
 
 ContextGuard is an enforcement framework, not a complete agent runtime or a replacement for host identity infrastructure. Production deployments remain responsible for principal authentication, issuer onboarding, private-key custody, and revocation authority.
 
-The v0.5.0 SQLite backend and SDK coordination have defined limits: SDK-mediated mutation ordering is process-local; it does not provide distributed locking or fencing against separate processes or direct database writers. Authorization revalidation narrows stale-state windows but does not make remote asynchronous side effects transactionally atomic. The audit hash chain can detect changes relative to a trusted later record, but a database administrator able to rewrite the entire chain can also remove that evidence. Review the [threat model](v0.5.0/docs/threat-model.md), [security model](v0.5.0/docs/security-model.md), [limitations](v0.5.0/docs/limitations.md), and [security findings](v0.5.0/SECURITY-FINDINGS.md) before deployment.
+The v0.6.0 SQLite execution fence checks a durable security revision across independent repository connections and processes. It orders supported repository mutations that commit before the fence; changes after the fence cannot stop an executor already entering a remote side effect. Direct database edits bypass the revision. The audit chain has no external anchor, so a database administrator able to rewrite or truncate the entire chain can erase evidence. Review the [v0.6.0 security model](v0.5.0/docs/v0.6.0-security-model.md), [threat model](v0.5.0/docs/threat-model.md), [limitations](v0.5.0/docs/limitations.md), and [security findings](v0.5.0/SECURITY-FINDINGS.md) before deployment.
 
 ## Development and tests
 
@@ -132,6 +132,10 @@ python -m contextguard.benchmarks --help
 - [Architecture](v0.5.0/docs/architecture.md)
 - [Authorization engine](v0.5.0/docs/authorization-engine.md)
 - [Security model](v0.5.0/docs/security-model.md)
+- [v0.6.0 security model](v0.5.0/docs/v0.6.0-security-model.md)
+- [Audit integrity](v0.5.0/docs/audit-integrity.md)
+- [Performance measurements](v0.5.0/docs/performance.md)
+- [v0.6 migration guide](v0.5.0/docs/migration-v0.6.md)
 - [Threat model](v0.5.0/docs/threat-model.md)
 - [Identity and delegation](v0.5.0/docs/identity-and-delegation.md)
 - [Policy reference](v0.5.0/docs/policy-reference.md)

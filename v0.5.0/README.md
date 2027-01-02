@@ -1,6 +1,6 @@
-# ContextGuard v0.5.0
+# ContextGuard v0.6.0
 
-ContextGuard is a Python framework for context-aware authorization and execution enforcement. A protected operation reaches its executor only after the central engine returns `ALLOW` and the gateway repeats authorization immediately before invocation.
+ContextGuard is a Python framework for context-aware authorization and execution enforcement. A protected operation reaches its executor only after the central engine returns `ALLOW`, the gateway repeats authorization, and the SQLite execution fence confirms that authorization-relevant state has not changed before the local invocation boundary.
 
 ## Install
 
@@ -54,17 +54,21 @@ The policy loader rejects duplicate YAML keys and unknown security fields. Any a
 
 ## Benchmark
 
-Run the full 15-scenario, three-runner suite and create JSON, CSV, and Markdown reports:
+Run the full 15-scenario, three-runner suite (45 records) and create JSON, CSV, and Markdown reports:
 
 ```powershell
 python -m contextguard.benchmarks run --all --output benchmark_reports
 ```
 
-Observed decisions and executor events are measured by the implementation. Expected outcomes are used only to score the resulting records. Read [`docs/limitations.md`](docs/limitations.md) before interpreting the results.
+Observed decisions and executor events are measured by the implementation. Expected outcomes are used only to score the resulting records. The benchmark is not a statistically powered performance study or proof of security. Read [`docs/limitations.md`](docs/limitations.md) before interpreting the results.
+
+For local throughput and latency measurements with operation counts and percentiles, see the [`performance` CLI](docs/performance.md).
 
 ## Security scope
 
-The package provides authorization primitives and enforcement boundaries. It is not an authentication provider, key-management service, production deployment, or proof that an integrating application has no bypass path. See the [threat model](docs/threat-model.md), [security model](docs/security-model.md), and [limitations](docs/limitations.md).
+The package provides authorization primitives and enforcement boundaries. It is not an authentication provider, key-management service, production deployment, or proof that an integrating application has no bypass path. Review the [v0.6.0 security model](docs/v0.6.0-security-model.md), [audit integrity](docs/audit-integrity.md), [security audit](docs/v0.6.0-security-audit.md), and [limitations](docs/limitations.md).
+
+SQLite schema version 4 adds a durable security revision. Existing v1, v2, and v3 databases are migrated during initialization. See the [migration guide](docs/migration-v0.6.md) before upgrading a deployment.
 
 ## License
 
