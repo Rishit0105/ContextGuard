@@ -1,10 +1,10 @@
 # Configuration
 
-`ContextGuardConfig.from_file` loads strict YAML with a required `contextguard` root. Unknown fields are rejected. The required version is `"0.5"`; storage supports SQLite only. `CONTEXTGUARD_STORAGE_PATH` can override the configured database path.
+`ContextGuardConfig.from_file` loads strict YAML with a required `contextguard` root. Unknown fields are rejected. New configuration defaults to version `"0.6"`; `"0.5"` remains accepted for an in-place upgrade. Storage supports SQLite only. `CONTEXTGUARD_STORAGE_PATH` can override the configured database path.
 
 ```yaml
 contextguard:
-  version: "0.5"
+  version: "0.6"
   identity:
     enabled: true
     algorithm: Ed25519

@@ -69,6 +69,18 @@ class AuditRepository(Protocol):
     async def verify_chain(self) -> bool: ...
 
 
+class ExecutionConsistencyRepository(Protocol):
+    async def security_revision(self) -> int: ...
+
+    async def commit_execution_fence(
+        self,
+        expected_revision: int,
+        *,
+        approval_id: str | None = None,
+        now: datetime | None = None,
+    ) -> str: ...
+
+
 class TaskContextRepository(Protocol):
     async def get_task_context(self, task_id: str) -> TaskContext | None: ...
     async def put_task_context(self, task: TaskContext) -> None: ...

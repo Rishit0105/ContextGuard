@@ -22,11 +22,11 @@ flowchart TD
 
 The engine executes configured evaluators in a fixed tuple order and records each result. Mandatory evaluator configuration comes from the evaluator object, not the result it returns. Aggregation is `ERROR > DENY > REVIEW > ALLOW`. A mandatory evaluator exception becomes `ERROR`; a verified but disallowed action becomes `DENY`.
 
-The gateway calls the engine, requires `ALLOW`, reruns authorization immediately before execution, rechecks request/action digests, consumes any approval atomically, writes an execution-start audit event, and calls the executor once. Executor exceptions remain execution failures; they do not rewrite the policy decision.
+The gateway calls the engine, requires `ALLOW`, reruns authorization immediately before execution, rechecks request/action digests, writes an execution-start audit event, and commits a durable SQLite revision fence that also consumes any approval. Only after the fence commits does it call the executor once. Executor exceptions remain execution failures; they do not rewrite the policy decision.
 
 ## Trust boundaries
 
 - Application authentication and issuer onboarding are external administrative responsibilities.
 - ContextGuard verifies signed evidence against configured issuer records; it does not choose whom to trust.
-- SQLite is local persistent storage. It is not a distributed consistency service.
+- SQLite is local persistent storage. Its revision fence coordinates repository writes across local processes sharing one database file, but it is not a distributed transaction with external authorities or an executor.
 - MCP wrappers enforce only calls routed through their protected boundary.

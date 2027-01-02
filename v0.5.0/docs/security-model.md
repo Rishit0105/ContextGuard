@@ -19,4 +19,4 @@ Mandatory evaluator errors aggregate to `ERROR`. A verified policy denial, untru
 
 ## Scope
 
-This model describes the library implementation and its integration assumptions. It does not prove that an application has no alternate executor, compromised host, unsafe issuer onboarding, or unprotected MCP server path.
+This v0.5-era summary is retained for compatibility. See [v0.6.0 security model](v0.6.0-security-model.md) for the current execution fence, policy snapshot, MCP, audit, and limitation details. Neither document proves that an application has no alternate executor, compromised host, unsafe issuer onboarding, or unprotected MCP server path.

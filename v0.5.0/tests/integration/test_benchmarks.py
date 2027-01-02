@@ -6,6 +6,7 @@ from contextguard.benchmarks.models import (
     BenchmarkScenario,
     BenchmarkStatus,
 )
+from contextguard.benchmarks.performance import run_performance
 from contextguard.benchmarks.runner import run_benchmarks
 from contextguard.core.decision import AuthorizationStatus
 from contextguard.enforcement.result import ExecutionStatus
@@ -128,3 +129,22 @@ async def test_expected_outcome_does_not_generate_observed_decision():
     assert contextguard.expected_decision == AuthorizationStatus.DENY
     assert contextguard.policy_decision == AuthorizationStatus.ALLOW
     assert contextguard.executor_invoked is True
+
+
+@pytest.mark.asyncio
+async def test_performance_harness_reports_real_operations_and_percentiles():
+    report = await run_performance(iterations=3, concurrency=2)
+    names = {item["name"] for item in report["measurements"]}
+    assert {
+        "authorization_allow",
+        "authorization_deny",
+        "policy_evaluation",
+        "authorization_concurrent_two_sdk_instances",
+        "approval_consume_once_storage",
+        "audit_append_two_repository_contention",
+        "audit_chain_verification",
+    } <= names
+    for item in report["measurements"]:
+        assert item["total_operations"] > 0
+        assert item["p50_latency_ms"] <= item["p99_latency_ms"]
+        assert item["successful"] + item["denied"] + item["failed"] == item["total_operations"]

@@ -1,6 +1,15 @@
-"""ContextGuard v0.5 context-aware authorization and enforcement SDK."""
+"""ContextGuard v0.6 context-aware authorization and enforcement SDK."""
 
 from .approval import Approval, ApprovalService, ApprovalState
+from .audit import (
+    AuditCheckpoint,
+    AuditEvent,
+    AuditExport,
+    AuditRecord,
+    AuditVerificationReport,
+    create_audit_checkpoint,
+    verify_audit_checkpoint,
+)
 from .config import ContextGuardConfig
 from .core.context import TaskContext
 from .core.decision import AuthorizationDecision, AuthorizationStatus, EvaluatorResult
@@ -30,7 +39,7 @@ from .provenance.service import ProvenanceService
 from .sdk import ContextGuard, sign_task
 from .storage.sqlite import SQLiteRepository
 
-__version__ = "0.5.0"
+__version__ = "0.6.0"
 __all__ = [
     "ActionRequest",
     "AgentCredential",
@@ -38,6 +47,11 @@ __all__ = [
     "Approval",
     "ApprovalService",
     "ApprovalState",
+    "AuditCheckpoint",
+    "AuditEvent",
+    "AuditExport",
+    "AuditRecord",
+    "AuditVerificationReport",
     "AuthorizationDecision",
     "AuthorizationEngine",
     "AuthorizationRequest",
@@ -66,10 +80,12 @@ __all__ = [
     "ProvenanceService",
     "SQLiteRepository",
     "TaskContext",
+    "create_audit_checkpoint",
     "issue_credential",
     "new_signing_key",
     "sign_delegation",
     "sign_request",
     "sign_request_hash",
     "sign_task",
+    "verify_audit_checkpoint",
 ]

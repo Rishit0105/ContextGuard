@@ -10,6 +10,7 @@ from ..core.request import AuthorizationRequest
 from .crypto import (
     AgentCredential,
     IssuerRecord,
+    decode_b64url,
     verify_credential,
     verify_request_hash,
 )
@@ -61,11 +62,17 @@ class CredentialIdentityEvaluator:
         reasons: list[str] = []
         if credential is None:
             reasons.append("credential_not_found")
-        if issuer is None or not issuer.trusted or issuer.status != "active":
+        if (
+            issuer is None
+            or not issuer.trusted
+            or issuer.status != "active"
+            or issuer.issuer_id != request.agent.issuer_id
+        ):
             reasons.append("issuer_untrusted")
         if credential is not None:
             if (
-                credential.agent_id != request.agent.agent_id
+                credential.credential_id != request.agent.credential_id
+                or credential.agent_id != request.agent.agent_id
                 or credential.issuer_id != request.agent.issuer_id
             ):
                 reasons.append("credential_binding_mismatch")
@@ -161,6 +168,7 @@ class TaskScopeEvaluator:
         valid = bool(
             stored_task == task
             and issuer
+            and issuer.issuer_id == task.issuer_id
             and issuer.trusted
             and issuer.status == "active"
             and task.signature
@@ -168,20 +176,14 @@ class TaskScopeEvaluator:
             and task.issued_at <= self.clock() < task.expires_at
         )
         if valid and issuer:
-            import base64
-
             from cryptography.exceptions import InvalidSignature
             from cryptography.hazmat.primitives.asymmetric.ed25519 import (
                 Ed25519PublicKey,
             )
 
             try:
-                sig = base64.urlsafe_b64decode(
-                    task.signature + "=" * (-len(task.signature) % 4)
-                )
-                pub = base64.urlsafe_b64decode(
-                    issuer.public_key + "=" * (-len(issuer.public_key) % 4)
-                )
+                sig = decode_b64url(task.signature)
+                pub = decode_b64url(issuer.public_key)
                 Ed25519PublicKey.from_public_bytes(pub).verify(
                     sig, task.signing_payload()
                 )
@@ -235,9 +237,18 @@ class DelegationEvaluator:
                 reasons.append("delegation_cycle_or_depth_exceeded")
                 break
             visited.add(current.delegation_id)
+            if current is value:
+                stored = await self.delegations.get_delegation(current.delegation_id)
+                if (
+                    stored is None
+                    or stored != current
+                    or stored.delegation_id != current.delegation_id
+                ):
+                    reasons.append("delegation_not_registered_or_substituted")
             issuer = await self.issuers.get_issuer(current.issuer_id)
             if (
                 issuer is None
+                or issuer.issuer_id != current.issuer_id
                 or not issuer.trusted
                 or issuer.status != "active"
                 or not verify_delegation(current, issuer.public_key)
@@ -263,7 +274,7 @@ class DelegationEvaluator:
                     reasons.append("delegation_root_not_principal")
                 break
             parent = await self.delegations.get_delegation(current.parent_delegation_id)
-            if parent is None:
+            if parent is None or parent.delegation_id != current.parent_delegation_id:
                 reasons.append("delegation_parent_missing")
                 break
             child, current = current, parent

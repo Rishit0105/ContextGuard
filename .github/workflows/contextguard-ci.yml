@@ -2,12 +2,12 @@ name: ContextGuard CI
 
 on:
   push:
-    branches: [main]
+    branches: [main, develop/v0.6.0]
     paths:
       - "v0.5.0/**"
       - ".github/workflows/contextguard-ci.yml"
   pull_request:
-    branches: [main]
+    branches: [main, develop/v0.6.0]
     paths:
       - "v0.5.0/**"
       - ".github/workflows/contextguard-ci.yml"
@@ -47,8 +47,87 @@ jobs:
       - name: Run tests
         run: python -m pytest -q
 
+      - name: Run security and concurrency tests
+        run: python -m pytest tests/security -q
+
       - name: Run Ruff
         run: ruff check .
 
       - name: Run Mypy
         run: mypy src
+
+      - name: Build wheel and source distribution
+        run: python -m build
+
+      - name: Inspect source distribution
+        run: |
+          python - <<'PY'
+          import tarfile
+          from pathlib import Path
+
+          archive = next(Path("dist").glob("*.tar.gz"))
+          with tarfile.open(archive, "r:gz") as source:
+              names = source.getnames()
+          forbidden = (".venv/", ".pytest_cache/", ".mypy_cache/", ".ruff_cache/", "/dist/", "/build/")
+          assert not any(any(part in name for part in forbidden) for name in names), names
+          assert any(name.endswith("/src/contextguard/benchmarks/runner.py") for name in names)
+          assert any(name.endswith("/docs/v0.6.0-security-model.md") for name in names)
+          assert any(name.endswith("/docs/audit-integrity.md") for name in names)
+          assert any(name.endswith("/LICENSE") for name in names)
+          PY
+
+      - name: Inspect wheel archive
+        run: |
+          python - <<'PY'
+          import zipfile
+          from pathlib import Path
+
+          wheel = next(Path("dist").glob("*.whl"))
+          with zipfile.ZipFile(wheel, "r") as archive:
+              names = archive.namelist()
+          assert any(name == "contextguard/__init__.py" for name in names)
+          assert any(name == "contextguard/audit/events.py" for name in names)
+          assert any(name.endswith(".dist-info/METADATA") for name in names)
+          metadata = next(name for name in names if name.endswith(".dist-info/METADATA"))
+          text = zipfile.ZipFile(wheel, "r").read(metadata).decode("utf-8")
+          assert "Version: 0.6.0" in text
+          PY
+
+      - name: Install wheel in a clean environment and smoke test
+        shell: bash
+        run: |
+          python -m venv "$RUNNER_TEMP/contextguard-wheel-env"
+          "$RUNNER_TEMP/contextguard-wheel-env/bin/python" -m pip install dist/*.whl
+          cd "$RUNNER_TEMP"
+          "$RUNNER_TEMP/contextguard-wheel-env/bin/python" - <<'PY'
+          import contextguard
+          from pathlib import Path
+
+          assert contextguard.__version__ == "0.6.0"
+          assert "v0.5.0" not in str(Path(contextguard.__file__).resolve())
+          print(contextguard.__version__, Path(contextguard.__file__).resolve())
+          PY
+          "$RUNNER_TEMP/contextguard-wheel-env/bin/contextguard" --version
+          "$RUNNER_TEMP/contextguard-wheel-env/bin/python" -m contextguard.benchmarks run --all --output "$RUNNER_TEMP/contextguard-reports"
+          "$RUNNER_TEMP/contextguard-wheel-env/bin/python" - <<'PY'
+          import json
+          import os
+          from pathlib import Path
+
+          report_dir = Path(os.environ["RUNNER_TEMP"]) / "contextguard-reports"
+          report = json.loads((report_dir / "results.json").read_text())
+          assert len(report["records"]) == 45
+          assert {item["runner"] for item in report["records"]} == {
+              "tool_allowlist_only", "blanket_human_confirmation", "contextguard"
+          }
+          replay = [item for item in report["records"] if item["scenario_id"] == "approval_replay" and item["runner"] == "contextguard"]
+          assert len(replay) == 1 and replay[0]["executor_invocations"] == 0
+          assert all((report_dir / name).is_file() for name in ("results.json", "results.csv", "summary.md"))
+          PY
+
+      - name: Run runnable examples
+        shell: bash
+        run: |
+          for example in examples/*.py; do
+            "$RUNNER_TEMP/contextguard-wheel-env/bin/python" "$example"
+          done

@@ -81,6 +81,13 @@ def test_configuration_rejects_unknown_security_fields_and_duplicate_yaml_keys(
         ContextGuardConfig.from_file(path)
 
 
+def test_v06_configuration_defaults_to_current_version_and_accepts_v05(tmp_path):
+    assert ContextGuardConfig().version == "0.6"
+    path = tmp_path / "legacy-config.yaml"
+    path.write_text("contextguard:\n  version: '0.5'\n", encoding="utf-8")
+    assert ContextGuardConfig.from_file(path).version == "0.5"
+
+
 def test_action_parameters_are_deeply_immutable_and_reject_nonfinite_numbers():
     action = ActionRequest(
         action_id="x",

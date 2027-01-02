@@ -73,7 +73,9 @@ class ContextGuard:
         provenance_service = ProvenanceService(
             store, store, trusted_declassifiers=trusted_declassifiers
         )
-        approval_service = ApprovalService(store, store)
+        approval_service = ApprovalService(
+            store, store, policy_snapshot_provider=lambda: policy_engine.snapshot_id
+        )
         if evaluators is None:
             auth = principal_authenticator or _RejectAllPrincipalAuthenticator()
             evaluators = (
@@ -128,6 +130,7 @@ class ContextGuard:
             engine,
             audit_repository=store if config.audit.enabled else None,
             approval_service=approval_service,
+            consistency_repository=store,
         )
         return cls(
             config,
@@ -178,13 +181,14 @@ class ContextGuard:
         async with self.guard.execution_lock:
             await self.repository.put_task_context(task)
 
-    async def register_policy(self, policy: Policy) -> None:
-        async with self.guard.execution_lock:
-            await self.repository.put_policy(policy)
+    async def register_policy(self, policy: Policy, *, activate: bool = True) -> None:
+        async with self.guard.execution_lock, self.guard.authorization_lock:
+            await self.repository.put_policy(policy, activate=activate)
             self.policy_engine.replace_policies(await self.repository.list_policies())
 
     async def register_provenance(self, record) -> None:
-        await self.repository.put_provenance(record)
+        async with self.guard.execution_lock:
+            await self.repository.put_provenance(record)
 
     async def close(self) -> None:
         await self.repository.close()

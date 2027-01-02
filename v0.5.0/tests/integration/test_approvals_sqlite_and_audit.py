@@ -4,7 +4,14 @@ from datetime import UTC, datetime, timedelta
 
 import pytest
 
-from contextguard import ApprovalState, AuthorizationRequest
+from contextguard import (
+    ApprovalState,
+    AuthorizationRequest,
+    Policy,
+    PolicyConditions,
+    PolicyEffect,
+)
+from contextguard.audit.events import AuditEvent
 from contextguard.core.decision import AuthorizationStatus
 from contextguard.identity.crypto import sign_request
 from contextguard.storage.sqlite import SQLiteRepository
@@ -99,6 +106,41 @@ async def test_approval_policy_version_mismatch_is_rejected(tmp_path):
 
 
 @pytest.mark.asyncio
+async def test_approval_is_bound_to_policy_content_snapshot(tmp_path):
+    guard, request, issuer_key, agent_key, _ = await production_contextguard(
+        tmp_path / "snapshot-bound-approval.db", approval_required=True
+    )
+    approval = await guard.approval_service.issue(
+        request,
+        policy_version="1",
+        issuer_id="issuer",
+        issuer_key=issuer_key,
+        expires_at=datetime.now(UTC) + timedelta(minutes=5),
+    )
+    assert approval.policy_snapshot_id is not None
+    await guard.register_policy(
+        Policy(
+            policy_id="policy",
+            policy_version="1",
+            description="same label but changed content",
+            conditions=PolicyConditions(
+                action_types=frozenset({"read"}),
+                resources=frozenset({"doc"}),
+            ),
+            approval_required=True,
+            decision=PolicyEffect.ALLOW,
+        )
+    )
+    decision = await guard.authorize(
+        attach_approval(request, approval.approval_id, agent_key)
+    )
+    assert decision.status == AuthorizationStatus.DENY
+    assert "approval_invalid_or_unbound" in decision.reason_codes
+    assert decision.policy_snapshot_id != approval.policy_snapshot_id
+    await guard.close()
+
+
+@pytest.mark.asyncio
 async def test_approval_lifecycle_exposes_required_issued_revoked_and_expired_states(
     tmp_path,
 ):
@@ -166,7 +208,43 @@ async def test_audit_chain_detects_local_payload_tampering(tmp_path):
     reopened = SQLiteRepository(path)
     await reopened.initialize()
     assert not await reopened.verify_chain()
+    report = await reopened.verify_chain_report()
+    assert report.valid is False
+    assert report.first_invalid_sequence == 1
+    assert report.failure_reason == "hash_link_or_payload_mismatch"
     await reopened.close()
+
+
+@pytest.mark.asyncio
+async def test_audit_chain_reports_interior_deletion_and_tail_truncation_limit(tmp_path):
+    path = tmp_path / "audit-deletions.db"
+    repository = SQLiteRepository(path)
+    await repository.initialize()
+    for index in range(3):
+        await repository.append(
+            AuditEvent(
+                event_id=f"event-{index}",
+                request_id=f"request-{index}",
+                event_type="test",
+            )
+        )
+    await repository.close()
+    with sqlite3.connect(path) as connection:
+        connection.execute("DELETE FROM audit_events WHERE seq=2")
+    reopened = SQLiteRepository(path)
+    await reopened.initialize()
+    report = await reopened.verify_chain_report()
+    assert report.valid is False
+    assert report.first_invalid_sequence == 3
+    await reopened.close()
+
+    with sqlite3.connect(path) as connection:
+        connection.execute("DELETE FROM audit_events WHERE seq=3")
+    tail_removed = SQLiteRepository(path)
+    await tail_removed.initialize()
+    # A local chain cannot detect tail truncation without an external checkpoint.
+    assert (await tail_removed.verify_chain_report()).valid is True
+    await tail_removed.close()
 
 
 @pytest.mark.asyncio
@@ -183,7 +261,28 @@ async def test_sqlite_schema_version_one_migrates_approval_replay_state(tmp_path
     with sqlite3.connect(path) as connection:
         version = connection.execute("SELECT version FROM schema_meta").fetchone()[0]
         columns = {row[1] for row in connection.execute("PRAGMA table_info(approvals)")}
-    assert version == 3
+        state = connection.execute(
+            "SELECT revision FROM security_state WHERE id=1"
+        ).fetchone()[0]
+    assert version == 4
     assert "replayed" in columns
     assert "token_id" in columns
+    assert state == 0
+    await repository.close()
+
+
+@pytest.mark.asyncio
+async def test_sqlite_schema_version_three_adds_execution_revision_state(tmp_path):
+    path = tmp_path / "schema-v3.db"
+    with sqlite3.connect(path) as connection:
+        connection.execute("CREATE TABLE schema_meta(version INTEGER NOT NULL)")
+        connection.execute("INSERT INTO schema_meta(version) VALUES (3)")
+        connection.execute(
+            "CREATE TABLE approvals(id TEXT PRIMARY KEY, payload TEXT NOT NULL, token_id TEXT NOT NULL UNIQUE, consumed INTEGER NOT NULL DEFAULT 0, revoked INTEGER NOT NULL DEFAULT 0, replayed INTEGER NOT NULL DEFAULT 0)"
+        )
+    repository = SQLiteRepository(path)
+    await repository.initialize()
+    assert await repository.security_revision() == 0
+    with sqlite3.connect(path) as connection:
+        assert connection.execute("SELECT version FROM schema_meta").fetchone()[0] == 4
     await repository.close()

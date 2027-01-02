@@ -41,6 +41,7 @@ class AuthorizationDecision(BaseModel):
     obligations: tuple[str, ...] = ()
     approval_reference: str | None = None
     policy_version: str | None = None
+    policy_snapshot_id: str | None = None
     created_at: datetime = Field(default_factory=lambda: datetime.now(UTC))
     expires_at: datetime | None = None
 

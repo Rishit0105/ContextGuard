@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import base64
+import binascii
 import json
 from collections.abc import Iterable
 from datetime import UTC, datetime
@@ -22,7 +23,22 @@ def _b64(data: bytes) -> str:
 
 
 def _unb64(value: str) -> bytes:
-    return base64.urlsafe_b64decode(value + "=" * (-len(value) % 4))
+    if len(value) % 4 == 1:
+        raise ValueError("invalid_base64url_encoding")
+    try:
+        decoded = base64.b64decode(
+            value + "=" * (-len(value) % 4), altchars=b"-_", validate=True
+        )
+    except (binascii.Error, ValueError) as exc:
+        raise ValueError("invalid_base64url_encoding") from exc
+    if _b64(decoded) != value:
+        raise ValueError("noncanonical_base64url_encoding")
+    return decoded
+
+
+def decode_b64url(value: str) -> bytes:
+    """Decode the canonical unpadded URL-safe encoding used by signed models."""
+    return _unb64(value)
 
 
 def _canonical(model: BaseModel) -> bytes:
@@ -58,7 +74,11 @@ class AgentCredential(BaseModel):
             raise ValueError("credential_expiration_must_follow_issue")
         if self.status not in {"active", "revoked"}:
             raise ValueError("invalid_credential_status")
-        if len(_unb64(self.public_key)) != 32:
+        try:
+            public_key = _unb64(self.public_key)
+        except ValueError as exc:
+            raise ValueError("invalid_ed25519_public_key") from exc
+        if len(public_key) != 32:
             raise ValueError("invalid_ed25519_public_key")
         return self
 
@@ -72,6 +92,16 @@ class IssuerRecord(BaseModel):
     public_key: str = Field(min_length=1)
     trusted: bool = True
     status: str = "active"
+
+    @model_validator(mode="after")
+    def valid_public_key(self):
+        try:
+            public_key = _unb64(self.public_key)
+        except ValueError as exc:
+            raise ValueError("invalid_ed25519_public_key") from exc
+        if len(public_key) != 32:
+            raise ValueError("invalid_ed25519_public_key")
+        return self
 
 
 def new_signing_key() -> Ed25519PrivateKey:

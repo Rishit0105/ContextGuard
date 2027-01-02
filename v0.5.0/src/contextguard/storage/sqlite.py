@@ -6,6 +6,7 @@ import asyncio
 import hashlib
 import json
 import sqlite3
+import time
 import uuid
 from datetime import UTC, datetime
 from pathlib import Path
@@ -15,7 +16,14 @@ from typing import Literal, TypeVar
 from pydantic import BaseModel
 
 from ..approval.models import Approval
-from ..audit.events import AuditEvent
+from ..audit.events import (
+    AuditCheckpoint,
+    AuditEvent,
+    AuditExport,
+    AuditRecord,
+    AuditVerificationReport,
+    verify_audit_checkpoint,
+)
 from ..core.context import TaskContext
 from ..identity.crypto import AgentCredential, IssuerRecord
 from ..identity.delegation import Delegation
@@ -42,7 +50,7 @@ class _ClosingConnection(sqlite3.Connection):
 class SQLiteRepository:
     """One durable repository object implementing the framework's repository protocols."""
 
-    schema_version = 3
+    schema_version = 4
 
     def __init__(self, path: str | Path, *, timeout: float = 10.0):
         self.path = str(path)
@@ -69,7 +77,7 @@ class SQLiteRepository:
         )
         connection.row_factory = sqlite3.Row
         connection.execute("PRAGMA foreign_keys=ON")
-        connection.execute("PRAGMA busy_timeout=10000")
+        connection.execute(f"PRAGMA busy_timeout={max(1, int(self.timeout * 1000))}")
         return connection
 
     async def initialize(self) -> None:
@@ -81,49 +89,89 @@ class SQLiteRepository:
                 parents=True, exist_ok=True
             )
         with self._connect() as db:
-            db.execute("PRAGMA journal_mode=WAL")
-            db.executescript("""
-                CREATE TABLE IF NOT EXISTS schema_meta(version INTEGER NOT NULL);
-                CREATE TABLE IF NOT EXISTS principals(id TEXT PRIMARY KEY, payload TEXT NOT NULL);
-                CREATE TABLE IF NOT EXISTS agents(id TEXT PRIMARY KEY, payload TEXT NOT NULL);
-                CREATE TABLE IF NOT EXISTS issuers(id TEXT PRIMARY KEY, payload TEXT NOT NULL);
-                CREATE TABLE IF NOT EXISTS credentials(id TEXT PRIMARY KEY, payload TEXT NOT NULL, revoked INTEGER NOT NULL DEFAULT 0);
-                CREATE TABLE IF NOT EXISTS delegations(id TEXT PRIMARY KEY, payload TEXT NOT NULL, revoked INTEGER NOT NULL DEFAULT 0);
-                CREATE TABLE IF NOT EXISTS tasks(id TEXT PRIMARY KEY, payload TEXT NOT NULL);
-                CREATE TABLE IF NOT EXISTS policies(id TEXT PRIMARY KEY, version TEXT NOT NULL, payload TEXT NOT NULL, active INTEGER NOT NULL DEFAULT 1);
-                CREATE TABLE IF NOT EXISTS settings(key TEXT PRIMARY KEY, value TEXT NOT NULL);
-                CREATE TABLE IF NOT EXISTS provenance(id TEXT PRIMARY KEY, payload TEXT NOT NULL);
-                CREATE TABLE IF NOT EXISTS approvals(id TEXT PRIMARY KEY, payload TEXT NOT NULL, token_id TEXT NOT NULL UNIQUE, consumed INTEGER NOT NULL DEFAULT 0, revoked INTEGER NOT NULL DEFAULT 0, replayed INTEGER NOT NULL DEFAULT 0);
-                CREATE TABLE IF NOT EXISTS audit_events(seq INTEGER PRIMARY KEY AUTOINCREMENT, payload TEXT NOT NULL, previous_hash TEXT NOT NULL, event_hash TEXT NOT NULL UNIQUE);
-            """)
-            row = db.execute("SELECT version FROM schema_meta LIMIT 1").fetchone()
-            if row is None:
-                db.execute(
-                    "INSERT INTO schema_meta(version) VALUES (?)",
-                    (self.schema_version,),
-                )
-            elif row["version"] in {1, 2}:
-                columns = {
-                    item["name"] for item in db.execute("PRAGMA table_info(approvals)")
-                }
-                if "replayed" not in columns:
-                    db.execute(
-                        "ALTER TABLE approvals ADD COLUMN replayed INTEGER NOT NULL DEFAULT 0"
-                    )
-                if "token_id" not in columns:
-                    db.execute("ALTER TABLE approvals ADD COLUMN token_id TEXT")
-                    for approval_row in db.execute("SELECT id,payload FROM approvals"):
-                        approval = Approval.model_validate_json(approval_row["payload"])
+            deadline = time.monotonic() + self.timeout
+            while True:
+                try:
+                    db.execute("PRAGMA journal_mode=WAL")
+                    db.executescript("""
+                        CREATE TABLE IF NOT EXISTS schema_meta(version INTEGER NOT NULL);
+                        CREATE TABLE IF NOT EXISTS security_state(id INTEGER PRIMARY KEY CHECK(id=1), revision INTEGER NOT NULL);
+                        CREATE TABLE IF NOT EXISTS principals(id TEXT PRIMARY KEY, payload TEXT NOT NULL);
+                        CREATE TABLE IF NOT EXISTS agents(id TEXT PRIMARY KEY, payload TEXT NOT NULL);
+                        CREATE TABLE IF NOT EXISTS issuers(id TEXT PRIMARY KEY, payload TEXT NOT NULL);
+                        CREATE TABLE IF NOT EXISTS credentials(id TEXT PRIMARY KEY, payload TEXT NOT NULL, revoked INTEGER NOT NULL DEFAULT 0);
+                        CREATE TABLE IF NOT EXISTS delegations(id TEXT PRIMARY KEY, payload TEXT NOT NULL, revoked INTEGER NOT NULL DEFAULT 0);
+                        CREATE TABLE IF NOT EXISTS tasks(id TEXT PRIMARY KEY, payload TEXT NOT NULL);
+                        CREATE TABLE IF NOT EXISTS policies(id TEXT PRIMARY KEY, version TEXT NOT NULL, payload TEXT NOT NULL, active INTEGER NOT NULL DEFAULT 1);
+                        CREATE TABLE IF NOT EXISTS settings(key TEXT PRIMARY KEY, value TEXT NOT NULL);
+                        CREATE TABLE IF NOT EXISTS provenance(id TEXT PRIMARY KEY, payload TEXT NOT NULL);
+                        CREATE TABLE IF NOT EXISTS approvals(id TEXT PRIMARY KEY, payload TEXT NOT NULL, token_id TEXT NOT NULL UNIQUE, consumed INTEGER NOT NULL DEFAULT 0, revoked INTEGER NOT NULL DEFAULT 0, replayed INTEGER NOT NULL DEFAULT 0);
+                        CREATE TABLE IF NOT EXISTS audit_events(seq INTEGER PRIMARY KEY AUTOINCREMENT, payload TEXT NOT NULL, previous_hash TEXT NOT NULL, event_hash TEXT NOT NULL UNIQUE);
+                    """)
+                    # Serialize initialization and migration decisions across repository
+                    # instances/processes. The DDL above is idempotent; this transaction
+                    # makes the schema version/state-row decision single-writer.
+                    db.execute("BEGIN IMMEDIATE")
+                    try:
                         db.execute(
-                            "UPDATE approvals SET token_id=? WHERE id=?",
-                            (approval.token_id, approval_row["id"]),
+                            "INSERT OR IGNORE INTO security_state(id,revision) VALUES(1,0)"
                         )
-                db.execute(
-                    "CREATE UNIQUE INDEX IF NOT EXISTS idx_approvals_token_id ON approvals(token_id)"
-                )
-                db.execute("UPDATE schema_meta SET version=?", (self.schema_version,))
-            elif row["version"] != self.schema_version:
-                raise RuntimeError(f"unsupported_schema_version:{row['version']}")
+                        row = db.execute(
+                            "SELECT version FROM schema_meta LIMIT 1"
+                        ).fetchone()
+                        if row is None:
+                            db.execute(
+                                "INSERT INTO schema_meta(version) VALUES (?)",
+                                (self.schema_version,),
+                            )
+                        elif row["version"] in {1, 2, 3}:
+                            columns = {
+                                item["name"]
+                                for item in db.execute("PRAGMA table_info(approvals)")
+                            }
+                            if row["version"] in {1, 2} and "replayed" not in columns:
+                                db.execute(
+                                    "ALTER TABLE approvals ADD COLUMN replayed INTEGER NOT NULL DEFAULT 0"
+                                )
+                            if row["version"] in {1, 2} and "token_id" not in columns:
+                                db.execute("ALTER TABLE approvals ADD COLUMN token_id TEXT")
+                                for approval_row in db.execute(
+                                    "SELECT id,payload FROM approvals"
+                                ):
+                                    approval = Approval.model_validate_json(
+                                        approval_row["payload"]
+                                    )
+                                    db.execute(
+                                        "UPDATE approvals SET token_id=? WHERE id=?",
+                                        (approval.token_id, approval_row["id"]),
+                                    )
+                            if row["version"] in {1, 2}:
+                                db.execute(
+                                    "CREATE UNIQUE INDEX IF NOT EXISTS idx_approvals_token_id ON approvals(token_id)"
+                                )
+                            db.execute(
+                                "UPDATE schema_meta SET version=?",
+                                (self.schema_version,),
+                            )
+                        elif row["version"] != self.schema_version:
+                            raise RuntimeError(
+                                f"unsupported_schema_version:{row['version']}"
+                            )
+                        db.execute("COMMIT")
+                    except Exception:
+                        if db.in_transaction:
+                            db.execute("ROLLBACK")
+                        raise
+                    break
+                except sqlite3.OperationalError as exc:
+                    if db.in_transaction:
+                        db.execute("ROLLBACK")
+                    if (
+                        "locked" not in str(exc).lower()
+                        and "busy" not in str(exc).lower()
+                    ) or time.monotonic() >= deadline:
+                        raise
+                    time.sleep(min(0.01, max(0, deadline - time.monotonic())))
 
     @staticmethod
     def _dump(value: BaseModel) -> str:
@@ -136,6 +184,74 @@ class SQLiteRepository:
 
     async def _run(self, function, *args):
         return await asyncio.to_thread(function, *args)
+
+    async def security_revision(self) -> int:
+        def read():
+            with self._connect() as db:
+                row = db.execute(
+                    "SELECT revision FROM security_state WHERE id=1"
+                ).fetchone()
+                if row is None:
+                    raise RuntimeError("security_revision_uninitialized")
+                return int(row["revision"])
+
+        return await self._run(read)
+
+    async def commit_execution_fence(
+        self,
+        expected_revision: int,
+        *,
+        approval_id: str | None = None,
+        now: datetime | None = None,
+    ) -> str:
+        """Atomically compare security state and consume approval before invocation.
+
+        A successful commit is the local authorization-to-invocation linearization
+        point. It cannot make a remote side effect transactional or cancellable.
+        """
+
+        def commit():
+            with self._connect() as db:
+                db.execute("BEGIN IMMEDIATE")
+                state = db.execute(
+                    "SELECT revision FROM security_state WHERE id=1"
+                ).fetchone()
+                row = None
+                if approval_id is not None:
+                    row = db.execute(
+                        "SELECT payload,consumed,revoked FROM approvals WHERE id=?",
+                        (approval_id,),
+                    ).fetchone()
+                    if row is not None and row["consumed"]:
+                        db.execute(
+                            "UPDATE approvals SET replayed=1 WHERE id=?",
+                            (approval_id,),
+                        )
+                        db.execute(
+                            "UPDATE security_state SET revision=revision+1 WHERE id=1"
+                        )
+                        return "APPROVAL_INVALID"
+                if state is None or int(state["revision"]) != expected_revision:
+                    return "STALE"
+                if approval_id is not None:
+                    if row is None or row["revoked"]:
+                        return "APPROVAL_INVALID"
+                    approval = Approval.model_validate_json(row["payload"])
+                    current = now or datetime.now(UTC)
+                    if not approval.issued_at <= current < approval.expires_at:
+                        return "APPROVAL_INVALID"
+                    cursor = db.execute(
+                        "UPDATE approvals SET consumed=1 WHERE id=? AND consumed=0 AND revoked=0",
+                        (approval_id,),
+                    )
+                    if cursor.rowcount != 1:
+                        return "APPROVAL_INVALID"
+                    db.execute(
+                        "UPDATE security_state SET revision=revision+1 WHERE id=1"
+                    )
+                return "COMMITTED"
+
+        return await self._run(commit)
 
     async def _get(self, table: str, key: str, model: type[T]) -> T | None:
         def read():
@@ -154,6 +270,7 @@ class SQLiteRepository:
     ) -> None:
         def write():
             with self._connect() as db:
+                db.execute("BEGIN IMMEDIATE")
                 if table == "policies":
                     db.execute(
                         "INSERT INTO policies(id,version,payload,active) VALUES(?,?,?,1) ON CONFLICT(id) DO UPDATE SET version=excluded.version,payload=excluded.payload,active=1",
@@ -174,6 +291,9 @@ class SQLiteRepository:
                         f"INSERT INTO {table}(id,payload) VALUES(?,?) ON CONFLICT(id) DO UPDATE SET payload=excluded.payload",
                         (key, self._dump(value)),
                     )
+                db.execute(
+                    "UPDATE security_state SET revision=revision+1 WHERE id=1"
+                )
 
         await self._run(write)
 
@@ -232,9 +352,13 @@ class SQLiteRepository:
     async def _set_flag(self, table: str, key: str, column: str) -> None:
         def update():
             with self._connect() as db:
+                db.execute("BEGIN IMMEDIATE")
                 cursor = db.execute(f"UPDATE {table} SET {column}=1 WHERE id=?", (key,))
                 if cursor.rowcount != 1:
                     raise KeyError(f"record_not_found:{key}")
+                db.execute(
+                    "UPDATE security_state SET revision=revision+1 WHERE id=1"
+                )
 
         await self._run(update)
 
@@ -262,16 +386,24 @@ class SQLiteRepository:
         return ",".join(sorted({p.policy_version for p in policies})) or "none"
 
     async def put_policy(self, policy: Policy, *, activate: bool = True) -> None:
-        await self._put("policies", policy.policy_id, policy)
-        if not activate:
+        def write():
+            with self._connect() as db:
+                db.execute("BEGIN IMMEDIATE")
+                db.execute(
+                    "INSERT INTO policies(id,version,payload,active) VALUES(?,?,?,?) "
+                    "ON CONFLICT(id) DO UPDATE SET version=excluded.version,payload=excluded.payload,active=excluded.active",
+                    (
+                        policy.policy_id,
+                        policy.policy_version,
+                        self._dump(policy),
+                        int(activate and policy.enabled),
+                    ),
+                )
+                db.execute(
+                    "UPDATE security_state SET revision=revision+1 WHERE id=1"
+                )
 
-            def deactivate():
-                with self._connect() as db:
-                    db.execute(
-                        "UPDATE policies SET active=0 WHERE id=?", (policy.policy_id,)
-                    )
-
-            await self._run(deactivate)
+        await self._run(write)
 
     async def get_provenance(self, provenance_id: str) -> ProvenanceRecord | None:
         return await self._get("provenance", provenance_id, ProvenanceRecord)
@@ -315,6 +447,9 @@ class SQLiteRepository:
                     db.execute(
                         "UPDATE approvals SET replayed=1 WHERE id=?", (approval_id,)
                     )
+                    db.execute(
+                        "UPDATE security_state SET revision=revision+1 WHERE id=1"
+                    )
                     return False
                 approval = Approval.model_validate_json(row["payload"])
                 if not approval.issued_at <= current < approval.expires_at:
@@ -323,6 +458,10 @@ class SQLiteRepository:
                     "UPDATE approvals SET consumed=1 WHERE id=? AND consumed=0 AND revoked=0",
                     (approval_id,),
                 )
+                if cursor.rowcount == 1:
+                    db.execute(
+                        "UPDATE security_state SET revision=revision+1 WHERE id=1"
+                    )
                 return cursor.rowcount == 1
 
         return await self._run(consume)
@@ -347,26 +486,216 @@ class SQLiteRepository:
 
         await self._run(write)
 
+    @classmethod
+    def _verify_rows(
+        cls,
+        rows: list[sqlite3.Row],
+        *,
+        checkpoint: AuditCheckpoint | None = None,
+        checkpoint_public_key: str | None = None,
+        collect_records: bool = False,
+    ) -> tuple[AuditVerificationReport, tuple[AuditRecord, ...]]:
+        previous = "0" * 64
+        last_seq: int | None = None
+        positions: dict[int, tuple[int, str]] = {}
+        records: list[AuditRecord] = []
+        checkpoint_flag = False if checkpoint is not None else None
+        for index, row in enumerate(rows, start=1):
+            seq = int(row["seq"])
+            payload = row["payload"]
+            expected = hashlib.sha256(
+                (previous + payload).encode("utf-8")
+            ).hexdigest()
+            if row["previous_hash"] != previous or row["event_hash"] != expected:
+                return (
+                    AuditVerificationReport(
+                        valid=False,
+                        events_checked=index - 1,
+                        first_invalid_sequence=seq,
+                        failure_reason="hash_link_or_payload_mismatch",
+                        head_hash=previous,
+                        last_sequence=last_seq,
+                        checkpoint_verified=checkpoint_flag,
+                    ),
+                    tuple(records),
+                )
+            try:
+                parsed = AuditEvent.model_validate_json(payload)
+            except Exception:  # noqa: BLE001 - corrupt payload reported cleanly
+                return (
+                    AuditVerificationReport(
+                        valid=False,
+                        events_checked=index - 1,
+                        first_invalid_sequence=seq,
+                        failure_reason="corrupt_event_payload",
+                        head_hash=previous,
+                        last_sequence=last_seq,
+                        checkpoint_verified=checkpoint_flag,
+                    ),
+                    tuple(records),
+                )
+            if cls._dump(parsed) != payload:
+                return (
+                    AuditVerificationReport(
+                        valid=False,
+                        events_checked=index - 1,
+                        first_invalid_sequence=seq,
+                        failure_reason="noncanonical_event_payload",
+                        head_hash=previous,
+                        last_sequence=last_seq,
+                        checkpoint_verified=checkpoint_flag,
+                    ),
+                    tuple(records),
+                )
+            previous = expected
+            last_seq = seq
+            positions[index] = (seq, expected)
+            if collect_records:
+                records.append(
+                    AuditRecord(
+                        seq=seq,
+                        event=parsed,
+                        previous_hash=row["previous_hash"],
+                        event_hash=row["event_hash"],
+                    )
+                )
+
+        if checkpoint is not None:
+            if checkpoint_public_key is None or not verify_audit_checkpoint(
+                checkpoint, checkpoint_public_key
+            ):
+                return (
+                    AuditVerificationReport(
+                        valid=False,
+                        events_checked=len(rows),
+                        failure_reason="checkpoint_signature_invalid",
+                        head_hash=previous,
+                        last_sequence=last_seq,
+                        checkpoint_verified=False,
+                    ),
+                    tuple(records),
+                )
+            if checkpoint.event_count == 0:
+                if (
+                    checkpoint.last_sequence is not None
+                    or checkpoint.head_hash != "0" * 64
+                ):
+                    return (
+                        AuditVerificationReport(
+                            valid=False,
+                            events_checked=len(rows),
+                            failure_reason="checkpoint_head_mismatch",
+                            head_hash=previous,
+                            last_sequence=last_seq,
+                            checkpoint_verified=False,
+                        ),
+                        tuple(records),
+                    )
+            elif len(rows) < checkpoint.event_count:
+                return (
+                    AuditVerificationReport(
+                        valid=False,
+                        events_checked=len(rows),
+                        first_invalid_sequence=last_seq,
+                        failure_reason="audit_tail_truncated_before_checkpoint",
+                        head_hash=previous,
+                        last_sequence=last_seq,
+                        checkpoint_verified=False,
+                    ),
+                    tuple(records),
+                )
+            else:
+                seq_at, hash_at = positions[checkpoint.event_count]
+                if (
+                    seq_at != checkpoint.last_sequence
+                    or hash_at != checkpoint.head_hash
+                ):
+                    return (
+                        AuditVerificationReport(
+                            valid=False,
+                            events_checked=len(rows),
+                            first_invalid_sequence=seq_at,
+                            failure_reason="checkpoint_head_mismatch",
+                            head_hash=previous,
+                            last_sequence=last_seq,
+                            checkpoint_verified=False,
+                        ),
+                        tuple(records),
+                    )
+            return (
+                AuditVerificationReport(
+                    valid=True,
+                    events_checked=len(rows),
+                    head_hash=previous,
+                    last_sequence=last_seq,
+                    checkpoint_verified=True,
+                ),
+                tuple(records),
+            )
+
+        return (
+            AuditVerificationReport(
+                valid=True,
+                events_checked=len(rows),
+                head_hash=previous,
+                last_sequence=last_seq,
+                checkpoint_verified=None,
+            ),
+            tuple(records),
+        )
+
     async def verify_chain(self) -> bool:
+        return (await self.verify_chain_report()).valid
+
+    async def verify_chain_report(
+        self,
+        *,
+        checkpoint: AuditCheckpoint | None = None,
+        checkpoint_public_key: str | None = None,
+    ) -> AuditVerificationReport:
         def verify():
             with self._connect() as db:
+                db.execute("BEGIN")
                 rows = db.execute(
-                    "SELECT payload,previous_hash,event_hash FROM audit_events ORDER BY seq"
+                    "SELECT seq,payload,previous_hash,event_hash FROM audit_events ORDER BY seq"
                 ).fetchall()
-                previous = "0" * 64
-                for row in rows:
-                    expected = hashlib.sha256(
-                        (previous + row["payload"]).encode("utf-8")
-                    ).hexdigest()
-                    if (
-                        row["previous_hash"] != previous
-                        or row["event_hash"] != expected
-                    ):
-                        return False
-                    previous = expected
-                return True
+                report, _ = self._verify_rows(
+                    rows,
+                    checkpoint=checkpoint,
+                    checkpoint_public_key=checkpoint_public_key,
+                    collect_records=False,
+                )
+                return report
 
         return await self._run(verify)
+
+    async def export_audit_log(
+        self,
+        *,
+        checkpoint: AuditCheckpoint | None = None,
+        checkpoint_public_key: str | None = None,
+    ) -> AuditExport:
+        def export():
+            with self._connect() as db:
+                db.execute("BEGIN")
+                rows = db.execute(
+                    "SELECT seq,payload,previous_hash,event_hash FROM audit_events ORDER BY seq"
+                ).fetchall()
+                report, records = self._verify_rows(
+                    rows,
+                    checkpoint=checkpoint,
+                    checkpoint_public_key=checkpoint_public_key,
+                    collect_records=True,
+                )
+                return AuditExport(
+                    event_count=report.events_checked,
+                    last_sequence=report.last_sequence,
+                    head_hash=report.head_hash,
+                    verification=report,
+                    records=records,
+                )
+
+        return await self._run(export)
 
     async def close(self) -> None:
         if self._anchor is not None:

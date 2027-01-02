@@ -67,7 +67,9 @@ class IntegrationsConfig(BaseModel):
 
 class ContextGuardConfig(BaseModel):
     model_config = ConfigDict(extra="forbid", frozen=True)
-    version: Literal["0.5"] = "0.5"
+    # Accept v0.5 configuration during the v0.6 upgrade while making newly
+    # generated/default configurations identify the current schema generation.
+    version: Literal["0.5", "0.6"] = "0.6"
     identity: IdentityConfig = Field(default_factory=IdentityConfig)
     authorization: AuthorizationConfig = Field(default_factory=AuthorizationConfig)
     storage: StorageConfig = Field(default_factory=StorageConfig)

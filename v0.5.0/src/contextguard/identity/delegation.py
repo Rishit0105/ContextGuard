@@ -11,6 +11,8 @@ from cryptography.hazmat.primitives.asymmetric.ed25519 import (
 )
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
+from .crypto import decode_b64url
+
 
 class Delegation(BaseModel):
     model_config = ConfigDict(frozen=True, extra="forbid")
@@ -59,12 +61,8 @@ def verify_delegation(value: Delegation, issuer_public_key: str) -> bool:
     if not value.signature:
         return False
     try:
-        signature = base64.urlsafe_b64decode(
-            value.signature + "=" * (-len(value.signature) % 4)
-        )
-        key = base64.urlsafe_b64decode(
-            issuer_public_key + "=" * (-len(issuer_public_key) % 4)
-        )
+        signature = decode_b64url(value.signature)
+        key = decode_b64url(issuer_public_key)
         Ed25519PublicKey.from_public_bytes(key).verify(
             signature, value.signing_payload()
         )

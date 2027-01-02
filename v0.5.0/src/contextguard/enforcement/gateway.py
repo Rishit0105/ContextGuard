@@ -72,13 +72,18 @@ class Guard:
         *,
         audit_repository=None,
         approval_service=None,
+        consistency_repository=None,
     ):
         self.engine = engine
         self.audit_repository = audit_repository
         self.approval_service = approval_service
+        self.consistency_repository = consistency_repository
         # Serializes SDK-mediated revocation/policy mutations with authorization
         # through the executor call. This is process-local; see limitations.
         self.execution_lock = asyncio.Lock()
+        # Policy evaluators share one refreshed PolicyEngine. Keep a complete
+        # evaluator pass on one in-memory policy snapshot per Guard instance.
+        self.authorization_lock = asyncio.Lock()
 
     async def _write_audit(
         self,
@@ -100,17 +105,19 @@ class Guard:
                 decision=decision,
                 reason_codes=decision.reason_codes,
                 policy_version=decision.policy_version,
+                policy_snapshot_id=decision.policy_snapshot_id,
                 execution_status=execution_status,
             )
         )
 
     async def authorize(self, request: AuthorizationRequest) -> AuthorizationDecision:
-        decision = await self.engine.authorize(request)
-        try:
-            await self._write_audit(request, "authorization_decision", decision)
-        except Exception as exc:  # noqa: BLE001 - audit failures must stop authorization
-            return _error_decision(decision, "audit_write_failed", exc)
-        return decision
+        async with self.authorization_lock:
+            decision = await self.engine.authorize(request)
+            try:
+                await self._write_audit(request, "authorization_decision", decision)
+            except Exception as exc:  # noqa: BLE001 - audit failures must stop authorization
+                return _error_decision(decision, "audit_write_failed", exc)
+            return decision
 
     async def execute(
         self,
@@ -160,15 +167,40 @@ class Guard:
                 executor_invoked=False,
             )
 
-        try:
-            refreshed = await self.engine.authorize(request)
-        except Exception as exc:  # noqa: BLE001 - revalidation failures fail closed
+        expected_revision = None
+        revalidation_exc: Exception | None = None
+        refreshed = None
+        async with self.authorization_lock:
+            if self.consistency_repository is not None:
+                try:
+                    expected_revision = (
+                        await self.consistency_repository.security_revision()
+                    )
+                except Exception as exc:  # noqa: BLE001 - consistency errors fail closed
+                    failed = _error_decision(decision, "security_revision_failed", exc)
+                    return EnforcementResult(
+                        decision=failed,
+                        execution_status=ExecutionStatus.INTERRUPTED,
+                        executor_invoked=False,
+                        failure_stage=ExecutionStage.REVALIDATION,
+                        error_type=type(exc).__name__,
+                        error_message="authorization_state_unavailable",
+                    )
+
+            try:
+                refreshed = await self.engine.authorize(request)
+            except Exception as exc:  # noqa: BLE001 - revalidation failures fail closed
+                revalidation_exc = exc
+        if revalidation_exc is not None or refreshed is None:
+            failure_exc = revalidation_exc or RuntimeError(
+                "authorization_revalidation_failed"
+            )
             return EnforcementResult(
-                decision=_error_decision(decision, "revalidation_failed", exc),
+                decision=_error_decision(decision, "revalidation_failed", failure_exc),
                 execution_status=ExecutionStatus.INTERRUPTED,
                 executor_invoked=False,
                 failure_stage=ExecutionStage.REVALIDATION,
-                error_type=type(exc).__name__,
+                error_type=type(failure_exc).__name__,
                 error_message="authorization_revalidation_failed",
             )
         if refreshed.status != AuthorizationStatus.ALLOW:
@@ -200,7 +232,7 @@ class Guard:
                 executor_invoked=False,
             )
 
-        if decision.approval_reference:
+        if decision.approval_reference and self.consistency_repository is None:
             if self.approval_service is None:
                 failed = _error_decision(
                     decision, "approval_service_unavailable", RuntimeError()
@@ -252,6 +284,79 @@ class Guard:
                 error_message="execution_audit_failed",
             )
 
+        if self.consistency_repository is not None:
+            try:
+                fence = await self.consistency_repository.commit_execution_fence(
+                    expected_revision,
+                    approval_id=decision.approval_reference,
+                    now=self.approval_service.clock()
+                    if decision.approval_reference and self.approval_service
+                    else None,
+                )
+            except Exception as exc:  # noqa: BLE001 - storage errors fail closed
+                failed = _error_decision(decision, "execution_fence_failed", exc)
+                audit_error = None
+                try:
+                    await self._write_audit(
+                        request, "execution_aborted", failed, "INTERRUPTED"
+                    )
+                except Exception as audit_exc:  # noqa: BLE001 - preserve fence error
+                    audit_error = type(audit_exc).__name__
+                return EnforcementResult(
+                    decision=failed,
+                    execution_status=ExecutionStatus.INTERRUPTED,
+                    executor_invoked=False,
+                    failure_stage=ExecutionStage.REVALIDATION,
+                    error_type=type(exc).__name__,
+                    error_message="execution_fence_unavailable",
+                    post_execution_error=audit_error,
+                )
+            if fence == "STALE":
+                failed = _error_decision(
+                    decision,
+                    "security_state_changed_before_execution",
+                    RuntimeError("stale_authorization_snapshot"),
+                )
+                audit_error = None
+                try:
+                    await self._write_audit(
+                        request, "execution_aborted", failed, "INTERRUPTED"
+                    )
+                except Exception as exc:  # noqa: BLE001 - preserve primary fence error
+                    audit_error = type(exc).__name__
+                return EnforcementResult(
+                    decision=failed,
+                    execution_status=ExecutionStatus.INTERRUPTED,
+                    executor_invoked=False,
+                    failure_stage=ExecutionStage.REVALIDATION,
+                    error_type="StaleAuthorizationSnapshot",
+                    error_message="security_state_changed_before_execution",
+                    post_execution_error=audit_error,
+                )
+            if fence == "APPROVAL_INVALID":
+                denied = _denial_decision(decision, "approval_replayed_or_revoked")
+                try:
+                    await self._write_audit(
+                        request, "execution_aborted", denied, "NOT_ATTEMPTED"
+                    )
+                except Exception as exc:  # noqa: BLE001 - audit failure is an ERROR
+                    failed = _error_decision(
+                        denied, "audit_write_failed_after_approval_rejection", exc
+                    )
+                    return EnforcementResult(
+                        decision=failed,
+                        execution_status=ExecutionStatus.INTERRUPTED,
+                        executor_invoked=False,
+                        failure_stage=ExecutionStage.AUDIT,
+                        error_type=type(exc).__name__,
+                        error_message="execution_abort_audit_failed",
+                    )
+                return EnforcementResult(
+                    decision=denied,
+                    execution_status=ExecutionStatus.NOT_ATTEMPTED,
+                    executor_invoked=False,
+                )
+
         try:
             # Establish ordering through the actual executor call boundary. Release
             # before awaiting it so nested guarded MCP hops cannot deadlock.
@@ -259,6 +364,16 @@ class Guard:
             value = executor(request.action)
             if inspect.isawaitable(value):
                 value = await value
+        except asyncio.CancelledError as exc:
+            try:
+                await asyncio.shield(
+                    self._write_audit(
+                        request, "execution_cancelled", decision, "INTERRUPTED"
+                    )
+                )
+            except Exception as audit_exc:  # noqa: BLE001 - preserve cancellation
+                exc.add_note(f"execution cancellation audit failed: {type(audit_exc).__name__}")
+            raise
         except Exception as exc:  # noqa: BLE001 - executor errors are execution outcomes, not policy denials
             try:
                 await self._write_audit(request, "execution_failed", decision, "FAILED")

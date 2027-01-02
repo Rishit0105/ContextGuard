@@ -12,5 +12,10 @@ prune build
 prune dist
 prune benchmark_reports
 prune installed-package-reports
+prune release-validation-reports
+prune performance_reports
 global-exclude *.py[cod]
 global-exclude .DS_Store
+global-exclude *.db
+global-exclude *.sqlite
+global-exclude *.sqlite3

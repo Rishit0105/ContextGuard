@@ -43,6 +43,56 @@ async def test_executor_exception_is_failed_and_does_not_change_policy_decision(
 
 
 @pytest.mark.asyncio
+async def test_executor_timeout_is_failed_and_never_retried(tmp_path):
+    guard, item, *_ = await production_contextguard(tmp_path / "executor-timeout.db")
+    calls = []
+
+    async def timed_out(_action):
+        calls.append(1)
+        raise TimeoutError("remote operation outcome unknown")
+
+    result = await guard.execute(request=item, executor=timed_out)
+    assert result.execution_status == ExecutionStatus.FAILED
+    assert result.executor_invoked is True
+    assert result.error_type == "TimeoutError"
+    assert calls == [1]
+    await guard.close()
+
+
+@pytest.mark.asyncio
+async def test_executor_cancellation_records_interrupted_audit_and_propagates(tmp_path):
+    import asyncio
+    import json
+    import sqlite3
+
+    guard, item, *_ = await production_contextguard(tmp_path / "executor-cancel.db")
+    entered = asyncio.Event()
+    hold = asyncio.Event()
+
+    async def blocked(_action):
+        entered.set()
+        await hold.wait()
+
+    execution = asyncio.create_task(guard.execute(request=item, executor=blocked))
+    await asyncio.wait_for(entered.wait(), timeout=3)
+    execution.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await asyncio.wait_for(execution, timeout=3)
+    with sqlite3.connect(guard.repository.path) as connection:
+        events = [
+            json.loads(row[0])["event_type"]
+            for row in connection.execute(
+                "SELECT payload FROM audit_events ORDER BY seq"
+            )
+        ]
+    assert "execution_started" in events
+    assert "execution_cancelled" in events
+    assert "execution_completed" not in events
+    assert await guard.repository.verify_chain()
+    await guard.close()
+
+
+@pytest.mark.asyncio
 async def test_stale_task_context_blocks_execution_during_revalidation(tmp_path):
     guard, item, *_ = await production_contextguard(tmp_path / "stale.db")
     count = 0
@@ -182,6 +232,103 @@ async def test_audit_write_failure_is_error_and_never_calls_executor(tmp_path):
     assert result.execution_status == ExecutionStatus.INTERRUPTED
     assert result.failure_stage.value == "AUTHORIZATION"
     assert calls == []
+    await guard.close()
+
+
+@pytest.mark.asyncio
+async def test_execution_fence_failure_records_interrupted_audit_lifecycle(tmp_path):
+    import json
+    import sqlite3
+
+    guard, item, *_ = await production_contextguard(tmp_path / "fence-failure.db")
+
+    class BrokenFence:
+        async def security_revision(self):
+            return await guard.repository.security_revision()
+
+        async def commit_execution_fence(self, *args, **kwargs):
+            raise OSError("database unavailable")
+
+    guard.guard.consistency_repository = BrokenFence()
+    calls = []
+    result = await guard.execute(request=item, executor=lambda _: calls.append(1))
+    assert result.decision.status == AuthorizationStatus.ERROR
+    assert result.execution_status == ExecutionStatus.INTERRUPTED
+    assert result.executor_invoked is False
+    assert calls == []
+    with sqlite3.connect(guard.repository.path) as connection:
+        events = [
+            json.loads(row[0])["event_type"]
+            for row in connection.execute(
+                "SELECT payload FROM audit_events ORDER BY seq"
+            )
+        ]
+    assert events[-2:] == ["execution_started", "execution_aborted"]
+    assert await guard.repository.verify_chain()
+    await guard.close()
+
+
+@pytest.mark.asyncio
+async def test_corrupt_credential_payload_is_error_and_never_executes(tmp_path):
+    import sqlite3
+
+    guard, item, *_ = await production_contextguard(tmp_path / "corrupt-record.db")
+    with sqlite3.connect(guard.repository.path) as connection:
+        connection.execute(
+            "UPDATE credentials SET payload=? WHERE id=?",
+            ("{invalid-json", item.agent.credential_id),
+        )
+    calls = []
+    result = await guard.execute(request=item, executor=lambda _: calls.append(1))
+    assert result.decision.status == AuthorizationStatus.ERROR
+    assert result.execution_status == ExecutionStatus.INTERRUPTED
+    assert result.executor_invoked is False
+    assert calls == []
+    await guard.close()
+
+
+@pytest.mark.asyncio
+async def test_policy_snapshot_is_stable_during_concurrent_authorization(tmp_path):
+    import asyncio
+
+    guard, item, *_ = await production_contextguard(tmp_path / "policy-snapshot-lock.db")
+    policy = next(e for e in guard.engine.evaluators if e.name == "policy")
+    original = policy.evaluate
+    entered = asyncio.Event()
+    release = asyncio.Event()
+    first_call = True
+
+    async def pause_after_policy(request):
+        nonlocal first_call
+        result = await original(request)
+        if first_call:
+            first_call = False
+            entered.set()
+            await release.wait()
+        return result
+
+    policy.evaluate = pause_after_policy
+    first = asyncio.create_task(guard.authorize(item))
+    await asyncio.wait_for(entered.wait(), timeout=3)
+    update = asyncio.create_task(
+        guard.register_policy(
+            Policy(
+                policy_id="concurrent-deny",
+                policy_version="2",
+                description="deny after authorization snapshot",
+                conditions=PolicyConditions(action_types=frozenset({"read"})),
+                decision=PolicyEffect.DENY,
+            )
+        )
+    )
+    await asyncio.sleep(0)
+    assert not update.done()
+    release.set()
+    initial = await asyncio.wait_for(first, timeout=3)
+    await asyncio.wait_for(update, timeout=3)
+    final = await guard.authorize(item)
+    assert initial.status == AuthorizationStatus.ALLOW
+    assert final.status == AuthorizationStatus.DENY
     await guard.close()
 
 

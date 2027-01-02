@@ -136,3 +136,18 @@ async def create_demo(
         requested_at=now,
     )
     return guard, sign_request(request, agent_key), issuer_key, agent_key
+
+
+def bind_mcp_request(base, agent_key, operation, resource, arguments):
+    """Bind a fresh request signature to the exact MCP operation being sent."""
+    payload = base.model_dump(
+        mode="python", exclude={"request_integrity_hash", "agent_signature"}
+    )
+    payload["action"] = ActionRequest(
+        action_id=base.action.action_id,
+        action_type=operation,
+        resource=resource,
+        parameters=arguments,
+        destination=arguments.get("destination"),
+    )
+    return sign_request(AuthorizationRequest.model_validate(payload), agent_key)

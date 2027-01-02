@@ -13,15 +13,23 @@ from cryptography.hazmat.primitives.asymmetric.ed25519 import (
 )
 
 from ..core.request import AuthorizationRequest
-from ..identity.crypto import IssuerRecord
+from ..identity.crypto import IssuerRecord, decode_b64url
 from .models import Approval, ApprovalState
 
 
 class ApprovalService:
-    def __init__(self, repository, issuers, *, clock=lambda: datetime.now(UTC)):
+    def __init__(
+        self,
+        repository,
+        issuers,
+        *,
+        clock=lambda: datetime.now(UTC),
+        policy_snapshot_provider=None,
+    ):
         self.repository = repository
         self.issuers = issuers
         self.clock = clock
+        self.policy_snapshot_provider = policy_snapshot_provider
 
     async def issue(
         self,
@@ -32,6 +40,7 @@ class ApprovalService:
         issuer_key: Ed25519PrivateKey,
         expires_at: datetime,
         approval_id: str | None = None,
+        policy_snapshot_id: str | None = None,
     ) -> Approval:
         value = Approval(
             approval_id=approval_id or str(uuid4()),
@@ -42,6 +51,13 @@ class ApprovalService:
             destination=request.action.destination,
             resource_scope=request.action.resource,
             policy_version=policy_version,
+            policy_snapshot_id=(
+                policy_snapshot_id
+                if policy_snapshot_id is not None
+                else self.policy_snapshot_provider()
+                if self.policy_snapshot_provider is not None
+                else None
+            ),
             issuer_id=issuer_id,
             issued_at=self.clock(),
             expires_at=expires_at,
@@ -62,9 +78,16 @@ class ApprovalService:
         approval_id: str,
         *,
         policy_version: str | None = None,
+        policy_snapshot_id: str | None = None,
     ) -> bool:
+        if policy_snapshot_id is None and self.policy_snapshot_provider is not None:
+            policy_snapshot_id = self.policy_snapshot_provider()
         approval = await self.repository.get_approval(approval_id)
-        if approval is None or await self.repository.is_approval_revoked(approval_id):
+        if (
+            approval is None
+            or approval.approval_id != approval_id
+            or await self.repository.is_approval_revoked(approval_id)
+        ):
             return False
         if await self.repository.is_approval_consumed(approval_id):
             await self.repository.mark_approval_replayed(approval_id)
@@ -73,6 +96,7 @@ class ApprovalService:
         now = self.clock()
         if (
             issuer is None
+            or issuer.issuer_id != approval.issuer_id
             or not issuer.trusted
             or issuer.status != "active"
             or not approval.issued_at <= now < approval.expires_at
@@ -86,16 +110,16 @@ class ApprovalService:
             and approval.destination == request.action.destination
             and approval.resource_scope == request.action.resource
             and (policy_version is None or approval.policy_version == policy_version)
+            and (
+                policy_snapshot_id is None
+                or approval.policy_snapshot_id == policy_snapshot_id
+            )
         )
         if not bound:
             return False
         try:
-            signature = base64.urlsafe_b64decode(
-                approval.signature + "=" * (-len(approval.signature) % 4)
-            )
-            public = base64.urlsafe_b64decode(
-                issuer.public_key + "=" * (-len(issuer.public_key) % 4)
-            )
+            signature = decode_b64url(approval.signature)
+            public = decode_b64url(issuer.public_key)
             Ed25519PublicKey.from_public_bytes(public).verify(
                 signature, approval.signing_payload()
             )

@@ -40,6 +40,7 @@ class PolicyEvaluator:
                 )
             classification = value.name
         evaluated = self.engine.evaluate(request, classification=classification)
+        snapshot_id = self.engine.snapshot_id
         status = {
             PolicyEffect.ALLOW: AuthorizationStatus.ALLOW,
             PolicyEffect.DENY: AuthorizationStatus.DENY,
@@ -57,6 +58,7 @@ class PolicyEvaluator:
                     request,
                     request.approval_reference,
                     policy_version=policy_version(evaluated.matched),
+                    policy_snapshot_id=snapshot_id,
                 )
             ):
                 status = AuthorizationStatus.DENY
@@ -73,6 +75,7 @@ class PolicyEvaluator:
                     sorted({p.policy_version for p in evaluated.matched})
                 )
                 or "none",
+                "policy_snapshot_id": snapshot_id,
                 "classification": classification,
             },
             obligations=evaluated.obligations,
@@ -107,34 +110,48 @@ class ApprovalRequirementEvaluator:
                 )
             classification = value.name
         policy = self.policy_engine.evaluate(request, classification=classification)
+        snapshot_id = self.policy_engine.snapshot_id
         if not policy.approval_required:
             return EvaluatorResult(
                 evaluator_name=self.name,
                 status=AuthorizationStatus.ALLOW,
-                evidence={"approval_required": False},
+                evidence={
+                    "approval_required": False,
+                    "policy_snapshot_id": snapshot_id,
+                },
             )
         if request.approval_reference is None:
             return EvaluatorResult(
                 evaluator_name=self.name,
                 status=AuthorizationStatus.REVIEW,
                 reason_codes=("approval_required",),
-                evidence={"approval_required": True},
+                evidence={
+                    "approval_required": True,
+                    "policy_snapshot_id": snapshot_id,
+                },
             )
         if not await self.approval_service.verify_for_request(
             request,
             request.approval_reference,
             policy_version=policy_version(policy.matched),
+            policy_snapshot_id=snapshot_id,
         ):
             return EvaluatorResult(
                 evaluator_name=self.name,
                 status=AuthorizationStatus.DENY,
                 reason_codes=("approval_invalid_expired_revoked_or_replayed",),
-                evidence={"approval_verified": False},
+                evidence={
+                    "approval_verified": False,
+                    "policy_snapshot_id": snapshot_id,
+                },
             )
         return EvaluatorResult(
             evaluator_name=self.name,
             status=AuthorizationStatus.ALLOW,
-            evidence={"approval_verified": True},
+            evidence={
+                "approval_verified": True,
+                "policy_snapshot_id": snapshot_id,
+            },
             approval_reference=request.approval_reference,
         )
 
@@ -174,6 +191,7 @@ class ObligationResolutionEvaluator:
                 )
             classification = value.name
         policy = self.policy_engine.evaluate(request, classification=classification)
+        snapshot_id = self.policy_engine.snapshot_id
         unresolved = tuple(sorted(set(policy.obligations) - self.supported))
         return EvaluatorResult(
             evaluator_name=self.name,
@@ -181,5 +199,8 @@ class ObligationResolutionEvaluator:
             if unresolved
             else AuthorizationStatus.ALLOW,
             reason_codes=("obligation_unresolved",) if unresolved else (),
-            evidence={"unresolved_obligations": list(unresolved)},
+            evidence={
+                "unresolved_obligations": list(unresolved),
+                "policy_snapshot_id": snapshot_id,
+            },
         )
