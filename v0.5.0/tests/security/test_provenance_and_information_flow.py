@@ -128,3 +128,112 @@ async def test_classification_downgrade_requires_trusted_declassification(tmp_pa
     with pytest.raises(ProvenanceError, match="classification_downgrade"):
         await guard.provenance_service.resolve(frozenset({"derived"}))
     await guard.close()
+
+
+@pytest.mark.asyncio
+async def test_missing_unknown_untrusted_and_substituted_provenance_rejected(tmp_path):
+    import sqlite3
+
+    from contextguard import IssuerRecord, ProvenanceContext, sign_request
+    from contextguard.core.request import AuthorizationRequest
+    from contextguard.identity.crypto import new_signing_key, public_key_b64
+
+    guard, item, issuer_key, agent_key, record = await production_contextguard(
+        tmp_path / "prov-sub.db"
+    )
+    # Missing provenance when required
+    empty_data = item.model_dump(
+        mode="python", exclude={"request_integrity_hash", "agent_signature"}
+    )
+    empty_data["provenance"] = ProvenanceContext(provenance_ids=frozenset())
+    missing_decision = await guard.authorize(
+        sign_request(AuthorizationRequest.model_validate(empty_data), agent_key)
+    )
+    assert missing_decision.status == AuthorizationStatus.DENY
+    assert "provenance_required" in missing_decision.reason_codes
+
+    # Unknown provenance id
+    with pytest.raises(ProvenanceError, match="provenance_parent_missing"):
+        await guard.provenance_service.resolve(frozenset({"unknown-id"}))
+
+    # Untrusted provenance issuer
+    other_key = new_signing_key()
+    await guard.repository.put_issuer(
+        IssuerRecord(
+            issuer_id="untrusted-issuer",
+            public_key=public_key_b64(other_key),
+            trusted=False,
+        )
+    )
+    untrusted_rec = guard.provenance_service.create_record(
+        source_type="test",
+        source_id="src",
+        classification=Classification.PUBLIC,
+        parent_ids=(),
+        transformation="source",
+        issuer_id="untrusted-issuer",
+        issuer_key=other_key,
+        provenance_id="untrusted-prov",
+    )
+    await guard.register_provenance(untrusted_rec)
+    with pytest.raises(ProvenanceError, match="provenance_issuer_untrusted"):
+        await guard.provenance_service.resolve(frozenset({"untrusted-prov"}))
+
+    # Record substitution: valid signed record stored under wrong row id
+    substitute = guard.provenance_service.create_record(
+        source_type="test",
+        source_id="substitute",
+        classification=Classification.PUBLIC,
+        parent_ids=(),
+        transformation="source",
+        issuer_id="issuer",
+        issuer_key=issuer_key,
+        provenance_id="different-id",
+    )
+    with sqlite3.connect(guard.repository.path) as db:
+        db.execute(
+            "UPDATE provenance SET payload=? WHERE id=?",
+            (substitute.model_dump_json(), record.provenance_id),
+        )
+    with pytest.raises(ProvenanceError, match="provenance_record_substitution"):
+        await guard.provenance_service.resolve(frozenset({record.provenance_id}))
+    await guard.close()
+
+
+@pytest.mark.asyncio
+async def test_authorized_declassification_requires_trusted_declassifier(tmp_path):
+    guard, _, issuer_key, *_ = await production_contextguard(tmp_path / "declass.db")
+    now = datetime.now(UTC)
+    parent = guard.provenance_service.create_record(
+        source_type="test",
+        source_id="secret",
+        classification=Classification.CONFIDENTIAL,
+        parent_ids=(),
+        transformation="source",
+        issuer_id="issuer",
+        issuer_key=issuer_key,
+        provenance_id="secret",
+        created_at=now,
+    )
+    child = guard.provenance_service.create_record(
+        source_type="test",
+        source_id="redacted",
+        classification=Classification.PUBLIC,
+        parent_ids=("secret",),
+        transformation="redact",
+        issuer_id="issuer",
+        issuer_key=issuer_key,
+        provenance_id="redacted",
+        declassification_authorized=True,
+        created_at=now,
+    )
+    await guard.register_provenance(parent)
+    await guard.register_provenance(child)
+    # Without trusted_declassifiers membership, downgrade is rejected
+    with pytest.raises(ProvenanceError, match="classification_downgrade"):
+        await guard.provenance_service.resolve(frozenset({"redacted"}))
+    # With trusted_declassifiers membership, downgrade succeeds
+    guard.provenance_service.trusted_declassifiers = frozenset({"issuer"})
+    classification, _ = await guard.provenance_service.resolve(frozenset({"redacted"}))
+    assert classification == Classification.PUBLIC
+    await guard.close()
